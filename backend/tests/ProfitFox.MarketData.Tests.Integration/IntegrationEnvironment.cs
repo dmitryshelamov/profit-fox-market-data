@@ -88,7 +88,7 @@ public class IntegrationEnvironment
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(
             "TRUNCATE instruments, bybit_listings, tinvest_shares, candles, candle_series, open_interest, funding_rates, funding_payments, " +
-            "funding_payment_series, open_interest_series, liquidations, long_short_ratio, long_short_ratio_series",
+            "funding_payment_series, open_interest_series, liquidations, long_short_ratio, long_short_ratio_series, tinvest_trading_days",
             connection);
         await command.ExecuteNonQueryAsync();
     }

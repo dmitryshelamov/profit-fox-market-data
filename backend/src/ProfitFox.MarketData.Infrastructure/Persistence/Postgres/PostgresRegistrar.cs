@@ -12,6 +12,7 @@ using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositori
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.Liquidations;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.LongShortRatio;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.OpenInterest;
+using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.TradingSchedule;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Transactions;
 
 namespace ProfitFox.MarketData.Infrastructure.Persistence.Postgres;
@@ -38,6 +39,7 @@ internal static class PostgresRegistrar
         services.AddScoped<IFundingPaymentSeriesRepository, FundingPaymentSeriesRepository>();
         services.AddScoped<ILiquidationRepository, LiquidationRepository>();
         services.AddScoped<ILongShortRatioSeriesRepository, LongShortRatioSeriesRepository>();
+        services.AddScoped<ITInvestTradingDayRepository, TInvestTradingDayRepository>();
 
         // A database that does not answer in time is as unhealthy as one that fails.
         services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", timeout: HealthCheckTimeout);

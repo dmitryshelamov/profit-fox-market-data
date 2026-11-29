@@ -95,6 +95,18 @@ public class InfrastructureRegistrarTests
         Assert.Throws<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<LiquidationStreamSettings>>().Value);
     }
 
+    [TestCase("TradingSchedule:IntervalMinutes")]
+    [TestCase("TradingSchedule:TInvest:DaysAhead")]
+    public void A_trading_schedule_with_a_setting_of_zero_is_refused(string setting)
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { [setting] = "0" })
+            .Build();
+        using ServiceProvider services = new ServiceCollection().AddLogging().AddInfrastructure(configuration).BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<TradingScheduleSettings>>().Value);
+    }
+
     [Test]
     public void A_stream_of_shares_without_a_token_is_refused()
     {
@@ -155,6 +167,17 @@ public class InfrastructureRegistrarTests
                 ["InstrumentSync:IntervalMinutes"] = "60",
                 ["InstrumentSync:TInvest:Enabled"] = "true"
             }));
+    }
+
+    [Test]
+    public void A_trading_schedule_of_shares_without_a_token_is_refused()
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["TradingSchedule:TInvest:Enabled"] = "true" })
+            .Build();
+        using ServiceProvider services = new ServiceCollection().AddLogging().AddInfrastructure(configuration).BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<TradingScheduleSettings>>().Value);
     }
 
     [Test]

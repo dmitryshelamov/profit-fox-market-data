@@ -50,6 +50,7 @@ read-only as `/app/config`. When a change takes effect:
 |---|---|
 | `BybitApi` (`RequestsPerSecond`, `LimitPauseSeconds`, `BanPauseMinutes`), `TInvestApi:MarketDataRequestsPerMinute` | at once: the next request, the next pause |
 | `HistoryRead` (`MaxConcurrentReads`, `StatementTimeoutSeconds`) | from the next call of `History` |
+| `TradingSchedule` (`IntervalMinutes`, `TInvest:Enabled`, `TInvest:Exchange`, `TInvest:DaysAhead`) | from the next read of the schedule, background or `POST api/trading-schedule/tinvest/sync` |
 | the sections of the loadings and streams (`CandleSync`, `OpenInterestSync`, `FundingPaymentSync`, `LongShortRatioSync`, `BuyVolumeSync`, `InstrumentSync`, `CandleStream`, `LiquidationStream`, `TickerCollection`, `FullHistory`) | from the next round of each |
 | `Kestrel`, `ConnectionStrings`, `Metrics`, `Serilog` | only after a restart |
 

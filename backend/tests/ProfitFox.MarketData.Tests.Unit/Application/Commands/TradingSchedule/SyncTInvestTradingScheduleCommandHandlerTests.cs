@@ -1,0 +1,233 @@
+using NSubstitute;
+
+using ProfitFox.MarketData.Application.Commands.TradingSchedule.SyncTInvestTradingSchedule;
+using ProfitFox.MarketData.Application.Exceptions;
+using ProfitFox.MarketData.Application.Ports.TradingSchedule;
+using ProfitFox.MarketData.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Domain.Repositories;
+using ProfitFox.MarketData.Domain.ValueObjects.TradingSchedule;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.TradingSchedule;
+
+namespace ProfitFox.MarketData.Tests.Unit.Application.Commands.TradingSchedule;
+
+[TestFixture]
+public class SyncTInvestTradingScheduleCommandHandlerTests
+{
+    [SetUp]
+    public void SetUp()
+    {
+        _schedule = Substitute.For<ITInvestTradingScheduleClient>();
+        _instruments = Substitute.For<IInstrumentRepository>();
+        _days = Substitute.For<ITInvestTradingDayRepository>();
+        _saved = null;
+        _days.SaveAsync(Arg.Do<IReadOnlyCollection<TInvestTradingDay>>(saved => _saved = saved), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        Catalog(Share(Venue));
+        Answer();
+
+        _handler = new SyncTInvestTradingScheduleCommandHandler(_schedule, _instruments, _days);
+    }
+
+    private const string Venue = "moex_mrng_evng_e_wknd_dlr";
+
+    private static readonly DateTimeOffset Now = new DateTimeOffset(year: 2026, month: 11, day: 30, hour: 12, minute: 0, second: 0, TimeSpan.Zero);
+
+    private static readonly DateOnly Monday = new DateOnly(year: 2026, month: 11, day: 30);
+
+    private ITInvestTradingScheduleClient _schedule = null!;
+    private IInstrumentRepository _instruments = null!;
+    private ITInvestTradingDayRepository _days = null!;
+    private IReadOnlyCollection<TInvestTradingDay>? _saved;
+    private SyncTInvestTradingScheduleCommandHandler _handler = null!;
+
+    private static Instrument Share(string venue)
+    {
+        return InstrumentGenerator.Generate(TInvestListedShareGenerator.Generate(venue: venue));
+    }
+
+    private void Catalog(params Instrument[] shares)
+    {
+        _instruments.GetByExchangeAsync(Exchange.TInvest, Arg.Any<CancellationToken>()).Returns(shares);
+    }
+
+    private void Answer(params TInvestTradingDay[] days)
+    {
+        Answer(["regular_trading_session_main"], days);
+    }
+
+    private void Answer(string[] intervalTypes, params TInvestTradingDay[] days)
+    {
+        _schedule.ReadAsync(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>())
+            .Returns(new TInvestTradingSchedule(days, intervalTypes));
+    }
+
+    private Task<SyncTInvestTradingScheduleResult> SyncAsync(string? venue = null)
+    {
+        return _handler.Handle(new SyncTInvestTradingScheduleCommand(Now, Now.AddDays(8), venue, Now), CancellationToken.None);
+    }
+
+    private Task AskedAsync(string venue)
+    {
+        return _schedule.Received(1).ReadAsync(venue, Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+    }
+
+    private static TInvestTradingDay[] Days(DateOnly from, int count, Func<DateOnly, TInvestTradingDay> day)
+    {
+        return [.. Enumerable.Range(start: 0, count).Select(offset => day(from.AddDays(offset)))];
+    }
+
+    [Test]
+    public void A_failed_read_saves_nothing()
+    {
+        _schedule.ReadAsync(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<TInvestTradingSchedule>(new TransientExchangeException("T-Invest is down.")));
+
+        Assert.Multiple(() =>
+        {
+            Assert.ThrowsAsync<TransientExchangeException>(() => SyncAsync());
+            Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_period_of_holidays_with_some_trading_weekdays_is_saved()
+    {
+        var newYearsEve = new DateOnly(year: 2026, month: 12, day: 31);
+        DateOnly[] trading = [new DateOnly(year: 2027, month: 1, day: 4), new DateOnly(year: 2027, month: 1, day: 5), new DateOnly(year: 2027, month: 1, day: 6)];
+        TInvestTradingDay[] days = Days(
+            newYearsEve,
+            count: 8,
+            date => trading.Contains(date) ? TInvestTradingDayGenerator.Generate(date) : TInvestTradingDayGenerator.GenerateWithoutSession(date));
+        Answer(days);
+
+        await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_saved, Is.EqualTo(days));
+            _days.Received(1).SaveAsync(Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Now, Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task A_short_read_without_a_main_session_is_saved()
+    {
+        var saturday = new DateOnly(year: 2026, month: 12, day: 5);
+        Answer([], TInvestTradingDayGenerator.GenerateWithoutSession(saturday));
+
+        await SyncAsync();
+
+        Assert.That(_saved, Is.EqualTo(new[] { TInvestTradingDayGenerator.GenerateWithoutSession(saturday) }));
+    }
+
+    [Test]
+    public async Task A_tie_of_venues_goes_to_the_first_by_name()
+    {
+        Catalog(Share("moex_mrng_evng_e_wknd_dlr"), Share("MOEX"));
+
+        await SyncAsync();
+
+        await AskedAsync("MOEX");
+    }
+
+    [Test]
+    public void A_week_without_any_main_session_is_a_failed_read_and_saves_nothing()
+    {
+        Answer(["regular_trading_session"], Days(Monday, count: 8, TInvestTradingDayGenerator.GenerateWithoutSession));
+
+        ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(() => SyncAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failure!.Message, Does.Contain("regular_trading_session"));
+            Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task Shares_without_a_venue_or_delisted_do_not_count()
+    {
+        Instrument delisted = Share("moex_mrng_evng_e_wknd_dlr");
+        delisted.Delist(Now);
+        Catalog(Share(""), Share(""), delisted, Share("MOEX"));
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(new SyncTInvestTradingScheduleResult("MOEX", SharesOnVenue: 1, SharesElsewhere: 0, Days: 0)));
+            _schedule.Received(1).ReadAsync("MOEX", Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task The_days_of_the_answer_are_saved_in_one_call()
+    {
+        TInvestTradingDay[] days = Days(Monday, count: 8, date => TInvestTradingDayGenerator.Generate(date));
+        Answer(days);
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Days, Is.EqualTo(8));
+            Assert.That(_saved, Is.EqualTo(days));
+            _days.Received(1).SaveAsync(Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task The_period_goes_to_T_Invest_as_the_command_names_it()
+    {
+        await SyncAsync();
+
+        await _schedule.Received(1).ReadAsync(Venue, Now, Now.AddDays(8), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task The_setting_wins_over_the_catalog()
+    {
+        SyncTInvestTradingScheduleResult result = await SyncAsync(venue: "MOEX");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Venue, Is.EqualTo("MOEX"));
+            Assert.That(result.SharesOnVenue, Is.Zero);
+            Assert.That(result.SharesElsewhere, Is.EqualTo(1));
+            _schedule.Received(1).ReadAsync("MOEX", Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task The_venue_of_most_shares_of_the_catalog_is_read()
+    {
+        Catalog([.. Enumerable.Range(start: 0, count: 240).Select(_ => Share(Venue)), .. Enumerable.Range(start: 0, count: 10).Select(_ => Share("MOEX"))]);
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Venue, Is.EqualTo(Venue));
+            Assert.That(result.SharesOnVenue, Is.EqualTo(240));
+            Assert.That(result.SharesElsewhere, Is.EqualTo(10));
+            _schedule.Received(1).ReadAsync(Venue, Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task Without_a_venue_nothing_is_read()
+    {
+        Catalog();
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.EqualTo(SyncTInvestTradingScheduleResult.NoVenue));
+            Assert.That(_schedule.ReceivedCalls(), Is.Empty);
+            Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
+    }
+}

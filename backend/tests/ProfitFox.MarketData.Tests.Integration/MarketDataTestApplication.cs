@@ -22,8 +22,8 @@ namespace ProfitFox.MarketData.Tests.Integration;
 ///     The whole app in memory for a test: the Testing environment (appsettings.Testing.json), the database of the test container and
 ///     Bybit and T-Invest answered by <see cref="Bybit" /> and <see cref="TInvest" />, so no request reaches a real exchange. T-Invest goes
 ///     with <paramref name="tinvestToken" />; an empty one is an app without a token. The background sync of the catalog, the loading of
-///     candles, the stream of closed candles, the filling of buy volumes, the collection of tickers and the loading of funding payments
-///     and of open interest are left out.
+///     candles, the stream of closed candles, the filling of buy volumes, the collection of tickers, the loading of funding payments
+///     and of open interest and the read of the trading schedule are left out.
 /// </summary>
 internal sealed class MarketDataTestApplication(string tinvestToken = "test-token") : WebApplicationFactory<Program>
 {
@@ -50,6 +50,7 @@ internal sealed class MarketDataTestApplication(string tinvestToken = "test-toke
         builder.UseSetting("InstrumentSync:TInvest:Enabled", "false");
         builder.UseSetting("CandleSync:TInvest:Enabled", "false");
         builder.UseSetting("CandleStream:TInvest:Enabled", "false");
+        builder.UseSetting("TradingSchedule:TInvest:Enabled", "false");
 
         builder.ConfigureTestServices(services =>
         {
@@ -83,6 +84,9 @@ internal sealed class MarketDataTestApplication(string tinvestToken = "test-toke
 
             // The loading of the long/short ratio would ask Bybit for every contract of the catalog once the app starts.
             services.Remove(services.Single(service => service.ImplementationType == typeof(LongShortRatioSyncBackgroundService)));
+
+            // The read of the trading schedule would take the answers a test prepared for T-Invest.
+            services.Remove(services.Single(service => service.ImplementationType == typeof(TradingScheduleSyncBackgroundService)));
         });
     }
 
