@@ -2,7 +2,7 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 
 /// <summary>
 ///     The <c>TradingSchedule:TInvest</c> section: whether the background reads the schedule of the shares of T-Invest, which needs
-///     <c>TInvestApi:Token</c>, of which venue and how far ahead.
+///     <c>TInvestApi:Token</c>, of which venue and how far ahead, and the calendar of the past days T-Invest no longer tells.
 /// </summary>
 public sealed class TInvestTradingScheduleSettings
 {
@@ -18,4 +18,6 @@ public sealed class TInvestTradingScheduleSettings
     ///     How many days from now each read asks for.
     /// </summary>
     public int DaysAhead { get; init; } = 7;
+
+    public TInvestTradingCalendarSettings Calendar { get; init; } = new TInvestTradingCalendarSettings();
 }

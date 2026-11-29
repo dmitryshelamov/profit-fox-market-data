@@ -126,11 +126,29 @@ internal static class BackgroundServicesRegistrar
             .Bind(configuration.GetSection(TradingScheduleSettings.Section))
             .Validate(schedule => schedule.IntervalMinutes > 0, "TradingSchedule:IntervalMinutes must be above zero.")
             .Validate(schedule => schedule.TInvest.DaysAhead > 0, "TradingSchedule:TInvest:DaysAhead must be above zero.")
+            .Validate(
+                schedule => IsValid(schedule.TInvest.Calendar),
+                "TradingSchedule:TInvest:Calendar must list its periods by ascending dates, each with a main session that ends after it starts and a "
+                + "closing auction that does not end before it.")
             .Validate<IOptionsMonitor<TInvestApiSettings>>(
                 (schedule, tinvest) => !schedule.TInvest.Enabled || tinvest.CurrentValue.HasToken,
                 "TradingSchedule:TInvest needs TInvestApi:Token while it is enabled.")
             .ValidateOnStart();
         LastValidOptionsMonitor<TradingScheduleSettings>.Register(services);
         services.AddHostedService<TradingScheduleSyncBackgroundService>();
+    }
+
+    private static bool IsValid(TInvestTradingCalendarSettings calendar)
+    {
+        try
+        {
+            calendar.ToDomain();
+
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }

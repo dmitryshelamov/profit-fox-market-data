@@ -170,6 +170,46 @@ public class InfrastructureRegistrarTests
     }
 
     [Test]
+    public void A_trading_calendar_whose_closing_auction_ends_before_the_trading_is_refused()
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:From"] = "2026-03-23",
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:MainStart"] = "10:00",
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:MainEnd"] = "18:55",
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:ClosingAuctionEnd"] = "18:50"
+                })
+            .Build();
+        using ServiceProvider services = new ServiceCollection().AddLogging().AddInfrastructure(configuration).BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<TradingScheduleSettings>>().Value);
+    }
+
+    [Test]
+    public void A_trading_calendar_with_periods_not_in_the_order_of_their_dates_is_refused()
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:From"] = "2026-03-23",
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:MainStart"] = "10:00",
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:MainEnd"] = "18:55",
+                    ["TradingSchedule:TInvest:Calendar:Periods:0:ClosingAuctionEnd"] = "19:00",
+                    ["TradingSchedule:TInvest:Calendar:Periods:1:From"] = "2025-11-01",
+                    ["TradingSchedule:TInvest:Calendar:Periods:1:MainStart"] = "10:00",
+                    ["TradingSchedule:TInvest:Calendar:Periods:1:MainEnd"] = "18:40",
+                    ["TradingSchedule:TInvest:Calendar:Periods:1:ClosingAuctionEnd"] = "18:50"
+                })
+            .Build();
+        using ServiceProvider services = new ServiceCollection().AddLogging().AddInfrastructure(configuration).BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<TradingScheduleSettings>>().Value);
+    }
+
+    [Test]
     public void A_trading_schedule_of_shares_without_a_token_is_refused()
     {
         IConfigurationRoot configuration = new ConfigurationBuilder()
