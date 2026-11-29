@@ -22,12 +22,21 @@ internal static class TInvestTradingDayConverter
     ///     The date of the day of the trading T-Invest names by a moment: the day of Moscow it falls in. A day named by the midnight of UTC
     ///     (03:00 in Moscow) and one named by the midnight of Moscow (21:00 UTC of the day before) both keep their date.
     /// </summary>
+    /// <exception cref="ExchangeAnswerUnusableException">T-Invest named the day by no moment.</exception>
     internal static DateOnly DateOf(TradingDay day)
     {
+        if (day.Date is null)
+        {
+            throw new ExchangeAnswerUnusableException("T-Invest named a day of the trading without its date.");
+        }
+
         return TInvestTradingCalendar.DateOf(day.Date.ToDateTimeOffset());
     }
 
-    /// <exception cref="ExchangeAnswerUnusableException">The main session starts on another day of Moscow than the one the day is named by.</exception>
+    /// <exception cref="ExchangeAnswerUnusableException">
+    ///     The day has no date, or its main session cannot be one: an interval without its bounds, a trading of no length, a closing auction
+    ///     that ends before the trading, a start on another day of Moscow than the one the day is named by.
+    /// </exception>
     internal static TInvestTradingDay ToDomain(TradingDay day)
     {
         DateOnly date = DateOf(day);
@@ -38,8 +47,7 @@ internal static class TInvestTradingDayConverter
             return new TInvestTradingDay(date, MainSession: null);
         }
 
-        var start = trading.Interval.StartTs.ToDateTimeOffset();
-        var end = trading.Interval.EndTs.ToDateTimeOffset();
+        (DateTimeOffset start, DateTimeOffset end) = BoundsOf(trading, date);
 
         // A date and a session that disagree would put the session on the wrong day; which of them is right is not known, so neither is kept.
         if (TInvestTradingCalendar.DateOf(start) != date)
@@ -50,7 +58,25 @@ internal static class TInvestTradingDayConverter
         }
 
         TradingInterval? auction = day.Intervals.FirstOrDefault(interval => interval.Type == MainClosingAuction);
+        DateTimeOffset auctionEnd = auction is null ? end : BoundsOf(auction, date).End;
 
-        return new TInvestTradingDay(date, new TInvestMainSession(start, end, auction?.Interval.EndTs.ToDateTimeOffset() ?? end));
+        try
+        {
+            return new TInvestTradingDay(date, new TInvestMainSession(start, end, auctionEnd));
+        }
+        catch (ArgumentException exception)
+        {
+            throw new ExchangeAnswerUnusableException($"T-Invest named a main session of {date:O} that cannot be one: {exception.Message}", exception);
+        }
+    }
+
+    private static (DateTimeOffset Start, DateTimeOffset End) BoundsOf(TradingInterval interval, DateOnly date)
+    {
+        if (interval.Interval?.StartTs is not { } start || interval.Interval.EndTs is not { } end)
+        {
+            throw new ExchangeAnswerUnusableException($"T-Invest named the interval {interval.Type} of {date:O} without its bounds.");
+        }
+
+        return (start.ToDateTimeOffset(), end.ToDateTimeOffset());
     }
 }

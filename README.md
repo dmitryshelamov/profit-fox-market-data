@@ -239,8 +239,8 @@ curl -s -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?dryRun=
 | `200` | a dry run: what T-Invest told, nothing saved |
 | `204` | the days of the answer are saved |
 | `400` | no token of T-Invest, no venue yet (sync the catalog first), half a period or a wrong one, `exchange` without `dryRun`, or T-Invest refused the request: then `code` is its code, such as `30003`, and `text` its text, if it gave one |
-| `502` | T-Invest does not accept the token, or its answer cannot be the schedule (nothing is saved): it misses a day of the period (by the dates of Moscow; the last one need not be told when the period ends inside it), or names no main session on any weekday of a period with five weekdays or more |
-| `503` | T-Invest is unavailable or holds the requests (`Retry-After`) |
+| `502` | T-Invest does not accept the token, or its answer cannot be the schedule (nothing is saved): it misses a day of the period (by the dates of Moscow; the last one need not be told when the period ends inside it), names no main session on any weekday of a period with five weekdays or more, holds a broken day (no date, a session without bounds or of no length, a closing auction that ends before the trading, a session on another day of Moscow, a day named twice), or T-Invest failed in a way a retry does not mend (`UNIMPLEMENTED`, `DATA_LOSS`) |
+| `503` | T-Invest is unavailable, failed for now (`UNKNOWN`, `CANCELLED` by the server among them) or holds the requests (`Retry-After`) |
 
 Every read logs the venue and the types of the intervals of each day, and the background read how many listed shares are on the venue
 and on others.

@@ -83,6 +83,21 @@ public class TInvestTradingScheduleClientTests
         return TInvestAnswers.Interval("regular_trading_session_main", At(date, hour: 7, minute: 0), At(date, hour: 15, minute: 55));
     }
 
+    // An answer of one Monday with the intervals.
+    private void AnswerMonday(params TradingInterval[] intervals)
+    {
+        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, TInvestAnswers.TradingDay(Monday, trading: true, intervals)));
+    }
+
+    [TestCase(StatusCode.Unimplemented)]
+    [TestCase(StatusCode.DataLoss)]
+    public void A_failure_that_no_retry_mends_is_an_unusable_answer(StatusCode status)
+    {
+        _api.Fail("TradingSchedules", status);
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
+    }
+
     [TestCase(StatusCode.InvalidArgument)]
     [TestCase(StatusCode.FailedPrecondition)]
     [TestCase(StatusCode.NotFound)]
@@ -109,11 +124,21 @@ public class TInvestTradingScheduleClientTests
     [TestCase(StatusCode.DeadlineExceeded)]
     [TestCase(StatusCode.Internal)]
     [TestCase(StatusCode.Aborted)]
+    [TestCase(StatusCode.Unknown)]
+    [TestCase(StatusCode.Cancelled)]
     public void A_transient_failure_means_T_Invest_is_unavailable_for_now(StatusCode status)
     {
         _api.Fail("TradingSchedules", status);
 
         Assert.ThrowsAsync<TransientExchangeException>(ReadAsync);
+    }
+
+    [Test]
+    public void A_closing_auction_that_ends_before_the_trading_fails_the_read()
+    {
+        AnswerMonday(MainTrading(Monday), TInvestAnswers.Interval("closing_auction_main", At(Monday, hour: 15, minute: 0), At(Monday, hour: 15, minute: 30)));
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
     }
 
     [Test]
@@ -179,6 +204,14 @@ public class TInvestTradingScheduleClientTests
     }
 
     [Test]
+    public void A_main_session_of_no_length_fails_the_read()
+    {
+        AnswerMonday(TInvestAnswers.Interval("regular_trading_session_main", At(Monday, hour: 7, minute: 0), At(Monday, hour: 7, minute: 0)));
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
+    }
+
+    [Test]
     public void A_main_session_on_another_day_than_the_one_named_fails_the_read()
     {
         // 21:00 UTC of Monday is the midnight of Tuesday in Moscow: a day named so would put the session of Monday on Tuesday.
@@ -189,6 +222,14 @@ public class TInvestTradingScheduleClientTests
         ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
 
         Assert.That(failure!.Message, Does.Contain("2026-12-01"));
+    }
+
+    [Test]
+    public void A_main_session_without_its_bounds_fails_the_read()
+    {
+        AnswerMonday(new TradingInterval { Type = "regular_trading_session_main" });
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
     }
 
     [Test]
@@ -312,6 +353,21 @@ public class TInvestTradingScheduleClientTests
         TInvestTradingSchedule schedule = await ReadAsync();
 
         Assert.That(schedule.IntervalTypes, Is.EqualTo(new[] { "regular_trading_session" }));
+    }
+
+    [Test]
+    public void Two_days_of_one_date_fail_the_read()
+    {
+        _api.Respond(
+            "TradingSchedules",
+            TInvestAnswers.TradingSchedule(
+                Venue,
+                TInvestAnswers.TradingDay(Monday, trading: true, MainTrading(Monday)),
+                TInvestAnswers.TradingDayNamedAt(MoscowMidnight(Monday), trading: false)));
+
+        ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
+
+        Assert.That(failure!.Message, Does.Contain("2026-11-30"));
     }
 
     [Test]

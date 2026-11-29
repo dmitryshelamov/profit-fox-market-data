@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.TradingSchedule;
+using ProfitFox.MarketData.Domain.ValueObjects.TradingSchedule;
 using ProfitFox.MarketData.Infrastructure.Exchanges.TInvest.Converters;
 
 using Tinkoff.InvestApi.V1;
@@ -18,7 +19,9 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 ///     call: the channel and token of the catalog, outside <see cref="TInvestRequestGate" />, which counts only the requests of market data.
 ///     Every read logs the venue and the types of the intervals of each day, which tell whether the rule of the main session fits the venue.
 ///     A failure is told by what it means to the caller: a refusal with the code of T-Invest, a token it does not accept, a pause of the
-///     requests or a transient failure; none is retried here, the next read comes on its own.
+///     requests, a transient failure (a cancel of the server and an unknown error among them) or an answer that cannot be the schedule (a
+///     failure no retry mends, a day without a date, a broken main session, two answers about one day); none is retried here, the next
+///     read comes on its own.
 /// </summary>
 internal sealed class TInvestTradingScheduleClient(
     InstrumentsService.InstrumentsServiceClient instruments,
@@ -51,16 +54,23 @@ internal sealed class TInvestTradingScheduleClient(
         {
             logger.LogInformation(
                 "T-Invest named {Date} ({NamedAt}) of {Venue} a trading day: {IsTradingDay}, with the intervals {Intervals}.",
-                TInvestTradingDayConverter.DateOf(day).ToString("O"),
-                day.Date.ToDateTimeOffset().ToString("O"),
+                day.Date is null ? "no date" : TInvestTradingDayConverter.DateOf(day).ToString("O"),
+                day.Date?.ToDateTimeOffset().ToString("O"),
                 venue,
                 day.IsTradingDay,
                 string.Join(", ", day.Intervals.Select(Describe)));
         }
 
-        return new TInvestTradingSchedule(
-            [.. days.Select(TInvestTradingDayConverter.ToDomain)],
-            [.. days.SelectMany(day => day.Intervals).Select(interval => interval.Type).Distinct()]);
+        TInvestTradingDay[] told = [.. days.Select(TInvestTradingDayConverter.ToDomain)];
+        string[] repeated = [.. told.GroupBy(day => day.Date).Where(group => group.Count() > 1).Select(group => group.Key.ToString("O"))];
+
+        // Two answers about one day leave it unknown which is right.
+        if (repeated.Length > 0)
+        {
+            throw new ExchangeAnswerUnusableException($"T-Invest named the days {string.Join(", ", repeated)} of {venue} more than once.");
+        }
+
+        return new TInvestTradingSchedule(told, [.. days.SelectMany(day => day.Intervals).Select(interval => interval.Type).Distinct()]);
     }
 
     private async Task<TradingSchedulesResponse> CallAsync(TradingSchedulesRequest request, Metadata headers, CancellationToken cancellationToken)
@@ -87,9 +97,15 @@ internal sealed class TInvestTradingScheduleClient(
                 exception);
         }
         catch (RpcException exception)
-            when (exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Internal or StatusCode.Aborted)
+            when (exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Internal or StatusCode.Aborted or StatusCode.Unknown
+                  || exception.StatusCode is StatusCode.Cancelled && !cancellationToken.IsCancellationRequested)
         {
             throw new TransientExchangeException($"T-Invest failed a read of the trading schedule: {exception.Status.Detail}", exception);
+        }
+        catch (RpcException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Unimplemented, DataLoss and any other code a retry does not mend.
+            throw new ExchangeAnswerUnusableException($"T-Invest failed a read of the trading schedule with {exception.StatusCode}: {exception.Status.Detail}", exception);
         }
     }
 

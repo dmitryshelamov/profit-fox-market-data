@@ -147,6 +147,8 @@ public class TradingScheduleControllerTests
     }
 
     [TestCase(StatusCode.Unauthenticated, HttpStatusCode.BadGateway)]
+    [TestCase(StatusCode.DataLoss, HttpStatusCode.BadGateway)]
+    [TestCase(StatusCode.Unknown, HttpStatusCode.ServiceUnavailable)]
     [TestCase(StatusCode.PermissionDenied, HttpStatusCode.BadGateway)]
     [TestCase(StatusCode.Aborted, HttpStatusCode.ServiceUnavailable)]
     [TestCase(StatusCode.Unavailable, HttpStatusCode.ServiceUnavailable)]
@@ -358,6 +360,24 @@ public class TradingScheduleControllerTests
         {
             Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
             Assert.That(days.Select(day => day.GetProperty("source").GetString()), Is.EqualTo(Enumerable.Repeat("exchange", count: 5)));
+        });
+    }
+
+    [Test]
+    public async Task A_sync_of_an_answer_with_a_broken_day_is_a_bad_gateway_and_saves_nothing()
+    {
+        await ListShareAsync();
+        TradingDay[] days = TradingDays(Today, count: 8);
+        days[1].Intervals.Add(TInvestAnswers.Interval("closing_auction_main", At(Today.AddDays(1), hour: 15, minute: 0), At(Today.AddDays(1), hour: 15, minute: 30)));
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, days));
+
+        HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync", content: null);
+        JsonElement[] stored = await DaysAsync("2026-11-30", "2026-12-07");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.BadGateway));
+            Assert.That(stored, Is.Empty);
         });
     }
 

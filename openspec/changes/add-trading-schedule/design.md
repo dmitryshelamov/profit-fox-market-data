@@ -176,9 +176,15 @@
 |---|---|---|---|
 | `INVALID_ARGUMENT` и прочие отказы в запросе | новый `ExchangeRefusedException`: код из `Status.Detail` (число) и текст брокера из трейлера, если он есть | `400` | ошибка в лог с кодом |
 | `UNAUTHENTICATED`, `PERMISSION_DENIED` | новый `ExchangeTokenRejectedException` | `502` | ошибка в лог «T-Invest не принимает токен» |
-| ответ без основной сессии (защита выше) | новый `ExchangeAnswerUnusableException` | `502` | ошибка в лог с типами интервалов |
+| ответ без основной сессии или без дня периода (защита выше) | новый `ExchangeAnswerUnusableException` | `502` | ошибка в лог с типами интервалов или датами |
+| испорченный ответ: день без даты, интервал сессии без границ, торги нулевой длины, аукцион закрытия, кончающийся раньше торгов, сессия в другой день Москвы, два ответа об одном дне; `UNIMPLEMENTED`, `DATA_LOSS` и прочие коды, которые повтор не лечит | `ExchangeAnswerUnusableException` | `502` | ошибка в лог |
 | `RESOURCE_EXHAUSTED` | `ExchangePausedException` | `503` с `Retry-After` | предупреждение |
-| `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `INTERNAL`, `ABORTED` | `TransientExchangeException` | `503` | предупреждение |
+| `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `INTERNAL`, `ABORTED`, `UNKNOWN`, `CANCELLED` от сервера | `TransientExchangeException` | `503` | предупреждение |
+
+Испорченный день роняет всё чтение, а не только себя (второй круг ревью): первая редакция отвечала на него `500`
+(`ArgumentException` конструктора сессии, `NullReferenceException` у интервала без границ, отказ `ON CONFLICT` на двух
+строках одной даты), а ответ, в котором один день неверен, не даёт верить и соседним. Ничего из такого ответа не
+сохраняется. `CANCELLED` по отмене самого чтения (остановка сервиса) остаётся отменой, а не сбоем T-Invest.
 
 Код, а не текст: по опыту v2 `Status.Detail` отказа — число (`30003`), и «текст отказа T-Invest» из него не получить.
 Имя трейлера с текстом (`message`) не проверено — задача 6.2 записывает трейлеры живого отказа; если текста нет, в ответе
