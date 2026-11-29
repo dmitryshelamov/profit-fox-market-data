@@ -1,3 +1,4 @@
+using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Domain.ValueObjects.TradingSchedule;
 
 using Tinkoff.InvestApi.V1;
@@ -18,27 +19,38 @@ internal static class TInvestTradingDayConverter
     private const string MainClosingAuction = "closing_auction_main";
 
     /// <summary>
-    ///     The date T-Invest names the day by, in UTC.
+    ///     The date of the day of the trading T-Invest names by a moment: the day of Moscow it falls in. A day named by the midnight of UTC
+    ///     (03:00 in Moscow) and one named by the midnight of Moscow (21:00 UTC of the day before) both keep their date.
     /// </summary>
     internal static DateOnly DateOf(TradingDay day)
     {
-        return DateOnly.FromDateTime(day.Date.ToDateTime());
+        return TInvestTradingCalendar.DateOf(day.Date.ToDateTimeOffset());
     }
 
+    /// <exception cref="ExchangeAnswerUnusableException">The main session starts on another day of Moscow than the one the day is named by.</exception>
     internal static TInvestTradingDay ToDomain(TradingDay day)
     {
+        DateOnly date = DateOf(day);
         TradingInterval? trading = day.IsTradingDay ? day.Intervals.FirstOrDefault(interval => interval.Type == MainTrading) : null;
 
         if (trading is null)
         {
-            return new TInvestTradingDay(DateOf(day), MainSession: null);
+            return new TInvestTradingDay(date, MainSession: null);
         }
 
+        var start = trading.Interval.StartTs.ToDateTimeOffset();
         var end = trading.Interval.EndTs.ToDateTimeOffset();
+
+        // A date and a session that disagree would put the session on the wrong day; which of them is right is not known, so neither is kept.
+        if (TInvestTradingCalendar.DateOf(start) != date)
+        {
+            throw new ExchangeAnswerUnusableException(
+                $"T-Invest named a day {date:O} by {day.Date.ToDateTimeOffset():O}, but its main session starts at {start:O}, on "
+                + $"{TInvestTradingCalendar.DateOf(start):O} in Moscow.");
+        }
+
         TradingInterval? auction = day.Intervals.FirstOrDefault(interval => interval.Type == MainClosingAuction);
 
-        return new TInvestTradingDay(
-            DateOf(day),
-            new TInvestMainSession(trading.Interval.StartTs.ToDateTimeOffset(), end, auction?.Interval.EndTs.ToDateTimeOffset() ?? end));
+        return new TInvestTradingDay(date, new TInvestMainSession(start, end, auction?.Interval.EndTs.ToDateTimeOffset() ?? end));
     }
 }

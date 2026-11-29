@@ -1,6 +1,7 @@
 using MediatR;
 
 using ProfitFox.MarketData.Application.Queries.TradingSchedule;
+using ProfitFox.MarketData.Domain.ValueObjects.TradingSchedule;
 
 namespace ProfitFox.MarketData.Application.Commands.TradingSchedule.SyncTInvestTradingSchedule;
 
@@ -23,19 +24,14 @@ public sealed record SyncTInvestTradingScheduleCommand(DateTimeOffset From, Date
     }
 
     /// <summary>
-    ///     The read of the named days, from the start of the first to the end of the last in UTC; a period that starts today starts at
-    ///     <paramref name="now" />, so the usual read of today and some days ahead asks for no moment past. A period that starts earlier
-    ///     goes as it is: that is a try of the past.
+    ///     The read of the named days, from the start of the first to the end of the last, the midnights of Moscow: the day of the trading of
+    ///     TQBR is the day of Moscow. A period that starts today in Moscow starts at <paramref name="now" />, so the usual read of today and
+    ///     some days ahead asks for no moment past. A period that starts earlier goes as it is: that is a try of the past.
     /// </summary>
     public static SyncTInvestTradingScheduleCommand ForDays(TradingSchedulePeriod period, DateTimeOffset now, string? venue)
     {
-        DateTimeOffset from = period.From == DateOnly.FromDateTime(now.UtcDateTime) ? now : StartOf(period.From);
+        DateTimeOffset from = period.From == TInvestTradingCalendar.DateOf(now) ? now : TInvestTradingCalendar.StartOf(period.From);
 
-        return new SyncTInvestTradingScheduleCommand(from, StartOf(period.To.AddDays(1)), venue, now);
-    }
-
-    private static DateTimeOffset StartOf(DateOnly day)
-    {
-        return new DateTimeOffset(day, TimeOnly.MinValue, TimeSpan.Zero);
+        return new SyncTInvestTradingScheduleCommand(from, TInvestTradingCalendar.StartOf(period.To.AddDays(1)), venue, now);
     }
 }

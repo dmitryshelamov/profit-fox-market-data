@@ -60,6 +60,11 @@ public class TradingScheduleControllerTests
     // The app at Now on its clock.
     private static WebApplicationFactory<Program> At(WebApplicationFactory<Program> app, params (string Key, string Value)[] settings)
     {
+        return At(app, Now, settings);
+    }
+
+    private static WebApplicationFactory<Program> At(WebApplicationFactory<Program> app, DateTimeOffset now, params (string Key, string Value)[] settings)
+    {
         return app.WithWebHostBuilder(builder =>
         {
             foreach ((string key, string value) in settings)
@@ -67,7 +72,7 @@ public class TradingScheduleControllerTests
                 builder.UseSetting(key, value);
             }
 
-            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(new FakeTimeProvider(Now)));
+            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(new FakeTimeProvider(now)));
         });
     }
 
@@ -312,7 +317,7 @@ public class TradingScheduleControllerTests
             Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
             Assert.That(asked.Exchange, Is.EqualTo(Venue));
             Assert.That(asked.From.ToDateTimeOffset(), Is.EqualTo(Now));
-            Assert.That(asked.To.ToDateTimeOffset(), Is.EqualTo(new DateTimeOffset(year: 2026, month: 12, day: 4, hour: 0, minute: 0, second: 0, TimeSpan.Zero)));
+            Assert.That(asked.To.ToDateTimeOffset(), Is.EqualTo(new DateTimeOffset(year: 2026, month: 12, day: 3, hour: 21, minute: 0, second: 0, TimeSpan.Zero)));
         });
     }
 
@@ -441,6 +446,30 @@ public class TradingScheduleControllerTests
         JsonElement[] days = await DaysAsync("2026-12-04", "2026-12-09");
 
         Assert.That(days.Select(day => day.GetProperty("date").GetString()), Is.EqualTo(new[] { "2026-12-04", "2026-12-07" }));
+    }
+
+    [Test]
+    public async Task Late_in_the_evening_of_utc_the_day_of_moscow_is_the_next_one()
+    {
+        // 22:00 UTC on Monday is 01:00 on Tuesday in Moscow: Monday is past, and a sync from Tuesday starts now.
+        var late = new DateTimeOffset(year: 2026, month: 11, day: 30, hour: 22, minute: 0, second: 0, TimeSpan.Zero);
+        var tuesday = new DateOnly(year: 2026, month: 12, day: 1);
+        await ListShareAsync();
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, TradingDays(tuesday, count: 3)));
+        await using WebApplicationFactory<Program> app = At(_app, late);
+        using HttpClient client = app.CreateClient();
+
+        HttpResponseMessage sync = await client.PostAsync("api/trading-schedule/tinvest/sync?from=2026-12-01&to=2026-12-03", content: null);
+        JsonElement monday = (await DaysAsync(client, "2026-11-30", "2026-11-30")).Single();
+
+        TradingSchedulesRequest asked = AskedOf(_app.TInvest.Calls.Single(call => call.Method == "TradingSchedules"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+            Assert.That(asked.From.ToDateTimeOffset(), Is.EqualTo(late));
+            Assert.That(asked.To.ToDateTimeOffset(), Is.EqualTo(new DateTimeOffset(year: 2026, month: 12, day: 3, hour: 21, minute: 0, second: 0, TimeSpan.Zero)));
+            Assert.That(monday.GetProperty("source").GetString(), Is.EqualTo("calendar"));
+        });
     }
 
     [Test]

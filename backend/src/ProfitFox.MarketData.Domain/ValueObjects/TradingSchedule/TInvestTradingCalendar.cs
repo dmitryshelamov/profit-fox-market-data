@@ -48,6 +48,14 @@ public sealed record TInvestTradingCalendar
     }
 
     /// <summary>
+    ///     The moment the day of the trading starts: the midnight of Moscow.
+    /// </summary>
+    public static DateTimeOffset StartOf(DateOnly date)
+    {
+        return Utc(date, TimeOnly.MinValue);
+    }
+
+    /// <summary>
     ///     The day by the calendar, with its main session in UTC or none; null when the date is before the first period.
     /// </summary>
     public TInvestTradingDay? DayOf(DateOnly date)

@@ -124,12 +124,16 @@ internal static class TInvestAnswers
     /// </summary>
     public static TradingDay TradingDay(DateOnly date, bool trading, params TradingInterval[] intervals)
     {
-        return new TradingDay
-        {
-            Date = Timestamp.FromDateTimeOffset(new DateTimeOffset(date, TimeOnly.MinValue, TimeSpan.Zero)),
-            IsTradingDay = trading,
-            Intervals = { intervals }
-        };
+        return TradingDayNamedAt(new DateTimeOffset(date, TimeOnly.MinValue, TimeSpan.Zero), trading, intervals);
+    }
+
+    /// <summary>
+    ///     A day of a trading schedule named by the moment <paramref name="namedAt" />, such as the midnight of Moscow, 21:00 UTC of the day
+    ///     before, with its intervals.
+    /// </summary>
+    public static TradingDay TradingDayNamedAt(DateTimeOffset namedAt, bool trading, params TradingInterval[] intervals)
+    {
+        return new TradingDay { Date = Timestamp.FromDateTimeOffset(namedAt), IsTradingDay = trading, Intervals = { intervals } };
     }
 
     public static TradingInterval Interval(string type, DateTimeOffset start, DateTimeOffset end)

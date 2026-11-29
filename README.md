@@ -218,7 +218,7 @@ curl -s 'http://localhost:5236/api/trading-schedule/tinvest?from=2026-11-27&to=2
   2026), do not trade on a Saturday or a Sunday by this schedule.
 
 `POST api/trading-schedule/tinvest/sync` reads the schedule from T-Invest now; without a period, as the background does, and with
-`from` and `to`, those days from the start of `from` to the end of `to` in UTC, from now on when `from` is today. A period that starts
+`from` and `to`, those days from the start of `from` to the end of `to` in Moscow, from now on when `from` is today in Moscow. A period that starts
 earlier goes as it is: that is how to try whether T-Invest gives past days.
 
 ```bash

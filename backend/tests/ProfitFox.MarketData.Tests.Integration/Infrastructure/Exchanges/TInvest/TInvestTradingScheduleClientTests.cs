@@ -72,6 +72,17 @@ public class TInvestTradingScheduleClientTests
         return new DateTimeOffset(date, new TimeOnly(hour, minute), TimeSpan.Zero);
     }
 
+    // The midnight of Moscow that starts the date: 21:00 UTC of the day before.
+    private static DateTimeOffset MoscowMidnight(DateOnly date)
+    {
+        return new DateTimeOffset(date, TimeOnly.MinValue, TimeSpan.FromHours(3));
+    }
+
+    private static TradingInterval MainTrading(DateOnly date)
+    {
+        return TInvestAnswers.Interval("regular_trading_session_main", At(date, hour: 7, minute: 0), At(date, hour: 15, minute: 55));
+    }
+
     [TestCase(StatusCode.InvalidArgument)]
     [TestCase(StatusCode.FailedPrecondition)]
     [TestCase(StatusCode.NotFound)]
@@ -103,6 +114,22 @@ public class TInvestTradingScheduleClientTests
         _api.Fail("TradingSchedules", status);
 
         Assert.ThrowsAsync<TransientExchangeException>(ReadAsync);
+    }
+
+    [Test]
+    public async Task A_day_named_by_the_midnight_of_moscow_keeps_its_date()
+    {
+        var saturday = new DateOnly(year: 2026, month: 12, day: 5);
+        _api.Respond(
+            "TradingSchedules",
+            TInvestAnswers.TradingSchedule(
+                Venue,
+                TInvestAnswers.TradingDayNamedAt(MoscowMidnight(Monday), trading: true, MainTrading(Monday)),
+                TInvestAnswers.TradingDayNamedAt(MoscowMidnight(saturday), trading: false)));
+
+        TInvestTradingSchedule schedule = await ReadAsync();
+
+        Assert.That(schedule.Days.Select(day => (day.Date, day.MainSession?.Start)), Is.EqualTo(new[] { (Monday, (DateTimeOffset?)At(Monday, hour: 7, minute: 0)), (saturday, null) }));
     }
 
     [Test]
@@ -149,6 +176,19 @@ public class TInvestTradingScheduleClientTests
         TInvestTradingSchedule schedule = await ReadAsync();
 
         Assert.That(schedule.Days.Single().MainSession?.ClosingAuctionEnd, Is.EqualTo(At(Monday, hour: 15, minute: 55)));
+    }
+
+    [Test]
+    public void A_main_session_on_another_day_than_the_one_named_fails_the_read()
+    {
+        // 21:00 UTC of Monday is the midnight of Tuesday in Moscow: a day named so would put the session of Monday on Tuesday.
+        _api.Respond(
+            "TradingSchedules",
+            TInvestAnswers.TradingSchedule(Venue, TInvestAnswers.TradingDayNamedAt(At(Monday, hour: 21, minute: 0), trading: true, MainTrading(Monday))));
+
+        ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
+
+        Assert.That(failure!.Message, Does.Contain("2026-12-01"));
     }
 
     [Test]
@@ -232,6 +272,7 @@ public class TInvestTradingScheduleClientTests
         Assert.Multiple(() =>
         {
             Assert.That(day.Level, Is.EqualTo(LogLevel.Information));
+            Assert.That(day.Message, Does.Contain("2026-11-30T00:00:00"));
             Assert.That(day.Message, Does.Contain(Venue));
             Assert.That(day.Message, Does.Contain("regular_trading_session_main"));
             Assert.That(day.Message, Does.Contain("closing_auction_main"));

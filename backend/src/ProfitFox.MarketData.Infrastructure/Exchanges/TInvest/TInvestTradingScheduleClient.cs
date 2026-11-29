@@ -50,8 +50,9 @@ internal sealed class TInvestTradingScheduleClient(
         foreach (TradingDay day in days)
         {
             logger.LogInformation(
-                "T-Invest named {Date} of {Venue} a trading day: {IsTradingDay}, with the intervals {Intervals}.",
+                "T-Invest named {Date} ({NamedAt}) of {Venue} a trading day: {IsTradingDay}, with the intervals {Intervals}.",
                 TInvestTradingDayConverter.DateOf(day).ToString("O"),
+                day.Date.ToDateTimeOffset().ToString("O"),
                 venue,
                 day.IsTradingDay,
                 string.Join(", ", day.Intervals.Select(Describe)));
