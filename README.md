@@ -254,7 +254,7 @@ curl -s 'http://localhost:5236/api/trading-schedule/tinvest/calendar-check?instr
 ```
 
 ```json
-{ "sessionWithoutCandles": ["2026-02-23"], "candlesWithoutSession": [{ "date": "2026-01-07", "candles": 530 }], "notCovered": [] }
+{ "sessionWithoutCandles": [], "candlesWithoutSession": [], "notCovered": [] }
 ```
 
 Every read logs the venue and the types of the intervals of each day, and the background read how many listed shares are on the venue
