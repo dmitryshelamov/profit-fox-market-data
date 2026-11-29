@@ -225,10 +225,20 @@ earlier goes as it is: that is how to try whether T-Invest gives past days.
 curl -s -i -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?from=2026-11-30&to=2026-12-03'
 ```
 
+With `dryRun=true` the read saves nothing and answers `200` with what T-Invest told: `venue`, `intervalTypes` (each once), `days` as a
+read would save them and `rejection`, why a read would not save them, or `null`. Only a dry run takes `exchange`, a venue to try instead
+of the one the schedule is read of (a read with `exchange` is a `400`). Try other venues and the past this way: a read saves the days of
+its venue, and `GET` answers only with the days of the venue read now.
+
+```bash
+curl -s -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?dryRun=true&exchange=MOEX&from=2026-11-30&to=2026-12-03'
+```
+
 | Answer | When |
 |---|---|
+| `200` | a dry run: what T-Invest told, nothing saved |
 | `204` | the days of the answer are saved |
-| `400` | no token of T-Invest, no venue yet (sync the catalog first), half a period or a wrong one, or T-Invest refused the request: then `code` is its code, such as `30003`, and `text` its text, if it gave one |
+| `400` | no token of T-Invest, no venue yet (sync the catalog first), half a period or a wrong one, `exchange` without `dryRun`, or T-Invest refused the request: then `code` is its code, such as `30003`, and `text` its text, if it gave one |
 | `502` | T-Invest does not accept the token, or its answer names no main session on any of five weekdays or more (nothing is saved) |
 | `503` | T-Invest is unavailable or holds the requests (`Retry-After`) |
 

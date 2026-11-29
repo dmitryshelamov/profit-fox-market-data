@@ -71,10 +71,17 @@ public class TradingScheduleControllerTests
         });
     }
 
-    private static async Task StoreAsync(params TInvestTradingDay[] days)
+    // Days told in the schedule of the venue of the catalog, which a read of the schedule answers by.
+    private async Task StoreAsync(params TInvestTradingDay[] days)
+    {
+        await ListShareAsync();
+        await StoreAsync(Venue, days);
+    }
+
+    private static async Task StoreAsync(string venue, params TInvestTradingDay[] days)
     {
         await using ServiceProvider services = IntegrationEnvironment.Services();
-        await services.GetRequiredService<ITInvestTradingDayRepository>().SaveAsync(days, Now, CancellationToken.None);
+        await services.GetRequiredService<ITInvestTradingDayRepository>().SaveAsync(venue, days, Now, CancellationToken.None);
     }
 
     // A share of the catalog on the venue, so a read of the schedule has one.
@@ -199,6 +206,58 @@ public class TradingScheduleControllerTests
     }
 
     [Test]
+    public async Task A_dry_run_answers_what_T_Invest_told_and_saves_nothing()
+    {
+        var saturday = new DateOnly(year: 2026, month: 12, day: 5);
+        await ListShareAsync();
+        _app.TInvest.Respond(
+            "TradingSchedules",
+            TInvestAnswers.TradingSchedule(
+                Venue,
+                TInvestAnswers.TradingDay(
+                    Today,
+                    trading: true,
+                    TInvestAnswers.Interval("regular_trading_session_main", At(Today, hour: 7, minute: 0), At(Today, hour: 15, minute: 55))),
+                TInvestAnswers.TradingDay(saturday, trading: false)));
+
+        HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?dryRun=true", content: null);
+        using var answer = JsonDocument.Parse(await sync.Content.ReadAsStringAsync());
+        JsonElement[] stored = await DaysAsync("2026-11-30", "2026-12-07");
+
+        JsonElement[] days = [.. answer.RootElement.GetProperty("days").EnumerateArray()];
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(answer.RootElement.GetProperty("venue").GetString(), Is.EqualTo(Venue));
+            Assert.That(
+                answer.RootElement.GetProperty("intervalTypes").EnumerateArray().Select(type => type.GetString()),
+                Is.EqualTo(new[] { "regular_trading_session_main" }));
+            Assert.That(days.Select(day => day.GetProperty("date").GetString()), Is.EqualTo(new[] { "2026-11-30", "2026-12-05" }));
+            Assert.That(days[0].GetProperty("mainSession").GetProperty("end").GetString(), Is.EqualTo("2026-11-30T15:55:00+00:00"));
+            Assert.That(days[1].GetProperty("mainSession").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(answer.RootElement.GetProperty("rejection").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(stored, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_dry_run_tries_the_exchange_it_names()
+    {
+        await ListShareAsync();
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule("MOEX"));
+
+        HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?dryRun=true&exchange=MOEX", content: null);
+        using var answer = JsonDocument.Parse(await sync.Content.ReadAsStringAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(AskedOf(_app.TInvest.Calls.Single(call => call.Method == "TradingSchedules")).Exchange, Is.EqualTo("MOEX"));
+            Assert.That(answer.RootElement.GetProperty("venue").GetString(), Is.EqualTo("MOEX"));
+        });
+    }
+
+    [Test]
     public async Task A_past_day_T_Invest_did_not_tell_is_given_by_the_calendar()
     {
         JsonElement day = (await DaysAsync("2026-03-20", "2026-03-20")).Single();
@@ -217,7 +276,6 @@ public class TradingScheduleControllerTests
     public async Task A_refusal_of_T_Invest_is_a_bad_request_with_its_code_and_changes_no_stored_day()
     {
         await StoreAsync(TInvestTradingDayGenerator.Generate(new DateOnly(year: 2026, month: 10, day: 1)));
-        await ListShareAsync();
         _app.TInvest.Fail("TradingSchedules", StatusCode.InvalidArgument, "30003", []);
 
         HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?from=2026-10-01&to=2026-10-07", content: null);
@@ -287,6 +345,20 @@ public class TradingScheduleControllerTests
         {
             Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
             Assert.That(days.Select(day => day.GetProperty("source").GetString()), Is.EqualTo(Enumerable.Repeat("exchange", count: 5)));
+        });
+    }
+
+    [Test]
+    public async Task A_sync_that_names_an_exchange_without_a_dry_run_is_a_bad_request()
+    {
+        await ListShareAsync();
+
+        HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?exchange=MOEX", content: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(_app.TInvest.Calls.Where(call => call.Method == "TradingSchedules"), Is.Empty);
         });
     }
 
@@ -361,6 +433,24 @@ public class TradingScheduleControllerTests
         JsonElement[] days = await DaysAsync("2026-12-04", "2026-12-09");
 
         Assert.That(days.Select(day => day.GetProperty("date").GetString()), Is.EqualTo(new[] { "2026-12-04", "2026-12-07" }));
+    }
+
+    [Test]
+    public async Task Only_the_days_of_the_venue_read_now_are_answered()
+    {
+        await StoreAsync(TInvestTradingDayGenerator.Generate(Today));
+        await StoreAsync("MOEX", TInvestTradingDayGenerator.GenerateWithoutSession(Today));
+
+        await using WebApplicationFactory<Program> moex = At(_app, ("TradingSchedule:TInvest:Exchange", "MOEX"));
+        using HttpClient client = moex.CreateClient();
+        JsonElement ofCatalog = (await DaysAsync("2026-11-30", "2026-11-30")).Single();
+        JsonElement ofSetting = (await DaysAsync(client, "2026-11-30", "2026-11-30")).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ofCatalog.GetProperty("mainSession").ValueKind, Is.EqualTo(JsonValueKind.Object));
+            Assert.That(ofSetting.GetProperty("mainSession").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
     }
 
     [Test]

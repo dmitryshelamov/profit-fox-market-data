@@ -6,9 +6,11 @@ namespace ProfitFox.MarketData.Application.Commands.TradingSchedule.SyncTInvestT
 
 /// <summary>
 ///     Reads the trading schedule of T-Invest in <c>[From, To]</c> at <see cref="RequestedAt" /> and saves its days: of
-///     <see cref="Venue" /> when it is given, else of the venue of most listed shares of the catalog.
+///     <see cref="Venue" /> when it is given, else of the venue of most listed shares of the catalog. A <see cref="DryRun" /> only reads: it
+///     gives what T-Invest told and whether a read would save it, and saves nothing, so a try of another venue or of the past changes no
+///     stored day.
 /// </summary>
-public sealed record SyncTInvestTradingScheduleCommand(DateTimeOffset From, DateTimeOffset To, string? Venue, DateTimeOffset RequestedAt)
+public sealed record SyncTInvestTradingScheduleCommand(DateTimeOffset From, DateTimeOffset To, string? Venue, DateTimeOffset RequestedAt, bool DryRun = false)
     : IRequest<SyncTInvestTradingScheduleResult>
 {
     /// <summary>

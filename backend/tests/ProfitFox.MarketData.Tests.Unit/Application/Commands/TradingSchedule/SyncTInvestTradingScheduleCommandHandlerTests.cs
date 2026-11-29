@@ -23,7 +23,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         _instruments = Substitute.For<IInstrumentRepository>();
         _days = Substitute.For<ITInvestTradingDayRepository>();
         _saved = null;
-        _days.SaveAsync(Arg.Do<IReadOnlyCollection<TInvestTradingDay>>(saved => _saved = saved), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+        _days.SaveAsync(Arg.Any<string>(), Arg.Do<IReadOnlyCollection<TInvestTradingDay>>(saved => _saved = saved), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
         Catalog(Share(Venue));
         Answer();
 
@@ -63,9 +63,9 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
             .Returns(new TInvestTradingSchedule(days, intervalTypes));
     }
 
-    private Task<SyncTInvestTradingScheduleResult> SyncAsync(string? venue = null)
+    private Task<SyncTInvestTradingScheduleResult> SyncAsync(string? venue = null, bool dryRun = false)
     {
-        return _handler.Handle(new SyncTInvestTradingScheduleCommand(Now, Now.AddDays(8), venue, Now), CancellationToken.None);
+        return _handler.Handle(new SyncTInvestTradingScheduleCommand(Now, Now.AddDays(8), venue, Now, dryRun), CancellationToken.None);
     }
 
     private Task AskedAsync(string venue)
@@ -76,6 +76,38 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
     private static TInvestTradingDay[] Days(DateOnly from, int count, Func<DateOnly, TInvestTradingDay> day)
     {
         return [.. Enumerable.Range(start: 0, count).Select(offset => day(from.AddDays(offset)))];
+    }
+
+    [Test]
+    public async Task A_dry_run_gives_the_answer_and_saves_nothing()
+    {
+        TInvestTradingDay[] days = Days(Monday, count: 8, date => TInvestTradingDayGenerator.Generate(date));
+        Answer(days);
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync(venue: "MOEX", dryRun: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Venue, Is.EqualTo("MOEX"));
+            Assert.That(result.Answer?.Days, Is.EqualTo(days));
+            Assert.That(result.Rejection, Is.Null);
+            Assert.That(result.Days, Is.Zero);
+            Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_dry_run_of_an_answer_a_read_would_not_save_tells_why_and_saves_nothing()
+    {
+        Answer(["regular_trading_session"], Days(Monday, count: 8, TInvestTradingDayGenerator.GenerateWithoutSession));
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync(dryRun: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Rejection, Does.Contain("regular_trading_session"));
+            Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
     }
 
     [Test]
@@ -107,7 +139,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         Assert.Multiple(() =>
         {
             Assert.That(_saved, Is.EqualTo(days));
-            _days.Received(1).SaveAsync(Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Now, Arg.Any<CancellationToken>());
+            _days.Received(1).SaveAsync(Venue, Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Now, Arg.Any<CancellationToken>());
         });
     }
 
@@ -157,7 +189,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(result, Is.EqualTo(new SyncTInvestTradingScheduleResult("MOEX", SharesOnVenue: 1, SharesElsewhere: 0, Days: 0)));
+            Assert.That((result.Venue, result.SharesOnVenue, result.SharesElsewhere), Is.EqualTo(("MOEX", 1, 0)));
             _schedule.Received(1).ReadAsync("MOEX", Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
         });
     }
@@ -174,7 +206,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         {
             Assert.That(result.Days, Is.EqualTo(8));
             Assert.That(_saved, Is.EqualTo(days));
-            _days.Received(1).SaveAsync(Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
+            _days.Received(1).SaveAsync(Venue, Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
         });
     }
 

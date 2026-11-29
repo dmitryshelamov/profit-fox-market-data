@@ -16,15 +16,15 @@ namespace ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Reposi
 /// </summary>
 internal sealed class TInvestTradingDayRepository(NpgsqlConnection connection, PostgresTransactionAccessor transactions) : ITInvestTradingDayRepository
 {
-    public async Task<IReadOnlyList<TInvestTradingDay>> GetAsync(DateOnly from, DateOnly to, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<TInvestTradingDay>> GetAsync(string venue, DateOnly from, DateOnly to, CancellationToken cancellationToken)
     {
         IEnumerable<TInvestTradingDayDb> rows = await connection.QueryAsync<TInvestTradingDayDb>(
-            TInvestTradingDayRepositoryQueries.Period(from, to, transactions.Current, cancellationToken));
+            TInvestTradingDayRepositoryQueries.Period(venue, from, to, transactions.Current, cancellationToken));
 
         return [.. rows.Select(TInvestTradingDayDbConverter.ToDomain)];
     }
 
-    public async Task SaveAsync(IReadOnlyCollection<TInvestTradingDay> days, DateTimeOffset readAt, CancellationToken cancellationToken)
+    public async Task SaveAsync(string venue, IReadOnlyCollection<TInvestTradingDay> days, DateTimeOffset readAt, CancellationToken cancellationToken)
     {
         if (days.Count == 0)
         {
@@ -33,6 +33,6 @@ internal sealed class TInvestTradingDayRepository(NpgsqlConnection connection, P
 
         List<TInvestTradingDayDb> rows = [.. days.Select(TInvestTradingDayDbConverter.FromDomain)];
 
-        await connection.ExecuteAsync(TInvestTradingDayRepositoryQueries.Upsert(rows, readAt, transactions.Current, cancellationToken));
+        await connection.ExecuteAsync(TInvestTradingDayRepositoryQueries.Upsert(venue, rows, readAt, transactions.Current, cancellationToken));
     }
 }
