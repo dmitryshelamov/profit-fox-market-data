@@ -183,10 +183,15 @@ ssh -t 192.168.8.213 'umask 077 && read -rsp "T-Invest token: " token && echo &&
 
 The main session of the shares of T-Invest by day: the continuous trading and the closing auction of MOEX. The service reads it from
 T-Invest (`TradingSchedules`) when it starts and every `TradingSchedule:IntervalMinutes` (60), from now on for
-`TradingSchedule:TInvest:DaysAhead` days (7), and keeps every day it was told. The venue it reads is
-`TradingSchedule:TInvest:Exchange` or, while that is empty, the venue of most listed shares of the catalog; that schedule counts for
-every share. A past day T-Invest did not tell comes from the calendar `TradingSchedule:TInvest:Calendar` of the settings: periods of
-hours in Moscow, non-trading dates and trading weekends. Today and the days ahead come only from T-Invest.
+`TradingSchedule:TInvest:DaysAhead` days (7), and keeps every day it was told, but the day the period ends inside. If T-Invest tells
+fewer days ahead, the days it told are kept and the rest is a warning in the log; today and tomorrow it must tell. Fewer than five
+weekdays without a main session are kept only if the venue has a main session stored in the 14 days before; else the read fails, as
+a venue whose intervals are of other types never stores one. The venue it reads
+is `TradingSchedule:TInvest:Exchange` or, while that is empty, the venue of most listed shares of the catalog (on a tie the venue
+read last); that schedule counts for every share. While it waits, the background checks the venue every minute and reads at once
+when it changed. Today and the days ahead come only from T-Invest, in the schedule of the venue read now. A past day that venue did
+not tell is the day another venue told last, if one did, and else comes from the calendar `TradingSchedule:TInvest:Calendar` of the
+settings: periods of hours in Moscow, non-trading dates and trading weekends.
 
 ```bash
 curl -s 'http://localhost:5236/api/trading-schedule/tinvest?from=2026-11-27&to=2026-12-07'
@@ -201,9 +206,10 @@ curl -s 'http://localhost:5236/api/trading-schedule/tinvest?from=2026-11-27&to=2
       "end": "2026-11-30T15:55:00+00:00",
       "closingAuctionEnd": "2026-11-30T16:00:00+00:00"
     },
-    "source": "exchange"
+    "source": "exchange",
+    "venue": "moex_mrng_evng_e_wknd_dlr"
   },
-  { "date": "2026-12-05", "mainSession": null, "source": "exchange" }
+  { "date": "2026-12-05", "mainSession": null, "source": "exchange", "venue": "moex_mrng_evng_e_wknd_dlr" }
 ]
 ```
 
@@ -211,15 +217,26 @@ curl -s 'http://localhost:5236/api/trading-schedule/tinvest?from=2026-11-27&to=2
   trading is the calendar day of Moscow. A period that ends before it starts or is longer is a `400`.
 - The days come by date. `mainSession` holds UTC moments: `start` and `end` of the continuous trading (its last minute candle opens a
   minute before `end`) and `closingAuctionEnd`, the end of the closing auction, whose price comes in the candle between `end` and
-  `closingAuctionEnd`. `source` is `exchange` when T-Invest told the day and `calendar` when the calendar of the settings gave it.
+  `closingAuctionEnd`. `source` is `exchange` when T-Invest told the day and `calendar` when the calendar of the settings gave it;
+  `venue` is the venue whose schedule told the day, another than the one read now for a past day only another venue told, and
+  `null` for a day of the calendar.
 - `"mainSession": null` means the day has no main session: a holiday, a weekend. A day missing from the answer means the service does
   not know it, as tomorrow before T-Invest told it or a day before the first period of the calendar: do not trade on it.
 - Until task 6.4 of the change `add-trading-schedule` has checked how T-Invest tells the weekend session (the next one is 5–6 December
   2026), do not trade on a Saturday or a Sunday by this schedule.
 
 `POST api/trading-schedule/tinvest/sync` reads the schedule from T-Invest now; without a period, as the background does, and with
-`from` and `to`, those days from the start of `from` to the end of `to` in Moscow, from now on when `from` is today in Moscow. A period that starts
-earlier goes as it is: that is how to try whether T-Invest gives past days.
+`from` and `to`, those days from the start of `from` to the end of `to` in Moscow, from now on when `from` is today in Moscow, and
+each of them must come. A period that starts earlier goes as it is: that is how to try whether T-Invest gives past days. A read made
+once a stored main session has started does not replace it with an answer without one. When there is something to tell, the read
+answers `200` with `keptSessions` (the stored sessions it kept), `untold` (the days ahead T-Invest did not tell yet) and
+`uncheckedWeekdays` (weekdays saved without a main session that were too few to check), such as
+`{"keptSessions": ["2026-11-30"], "untold": [], "uncheckedWeekdays": []}`. To mend such a day, read it again with `force=true` and the period of that day; only a
+read of named days takes it.
+
+```bash
+curl -s -i -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?from=2026-11-30&to=2026-11-30&force=true'
+```
 
 ```bash
 curl -s -i -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?from=2026-11-30&to=2026-12-03'
@@ -236,10 +253,10 @@ curl -s -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?dryRun=
 
 | Answer | When |
 |---|---|
-| `200` | a dry run: what T-Invest told, nothing saved |
+| `200` | a dry run: what T-Invest told, nothing saved; or a read with something to tell: `keptSessions`, `untold`, `uncheckedWeekdays` |
 | `204` | the days of the answer are saved |
-| `400` | no token of T-Invest, no venue yet (sync the catalog first), half a period or a wrong one, `exchange` without `dryRun`, or T-Invest refused the request: then `code` is its code, such as `30003`, and `text` its text, if it gave one |
-| `502` | T-Invest does not accept the token, or its answer cannot be the schedule (nothing is saved): it tells no day of the venue, misses a day of the period (by the dates of Moscow; the last one need not be told when the period ends inside it), names no main session on any weekday of a period with five weekdays or more, holds a broken day (no date, a session without bounds or of no length, a closing auction that ends before the trading, a session on another day of Moscow, a day named twice), or T-Invest failed in a way a retry does not mend (`UNIMPLEMENTED`, `DATA_LOSS`) |
+| `400` | no token of T-Invest, no venue yet (sync the catalog first), half a period or a wrong one, `exchange` without `dryRun`, `force` without a period or with `dryRun`, or T-Invest refused the request: then `code` is its code, such as `30003`, and `text` its text, if it gave one |
+| `502` | T-Invest does not accept the token, or its answer cannot be the schedule (nothing is saved): it tells no day of the venue, misses a day it must tell (a named day; without a period today, tomorrow or a day before one it told), names no main session on any of five weekdays or more it told, or on fewer of a venue with no main session stored in the 14 days before, holds a broken day (no date, a session without bounds or of no length, a closing auction that ends before the trading, a session on another day of Moscow, a day named twice), or T-Invest failed in a way a retry does not mend (`UNIMPLEMENTED`, `DATA_LOSS`) |
 | `503` | T-Invest is unavailable, failed for now (`UNKNOWN`, `CANCELLED` by the server among them) or holds the requests (`Retry-After`) |
 
 `GET api/trading-schedule/tinvest/calendar-check?instrumentId=&from=&to=` checks the calendar of the settings against the stored minute
@@ -258,4 +275,5 @@ curl -s 'http://localhost:5236/api/trading-schedule/tinvest/calendar-check?instr
 ```
 
 Every read logs the venue and the types of the intervals of each day, and the background read how many listed shares are on the venue
-and on others.
+and on others. The background warns of the days ahead T-Invest did not tell yet, of stored main sessions it kept, and of weekdays it
+saved without a main session when too few came to tell holidays from intervals of other types.

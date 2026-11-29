@@ -43,6 +43,14 @@ internal sealed class WatchedTimeProvider(DateTimeOffset start) : FakeTimeProvid
     }
 
     /// <summary>
+    ///     Completes once a wait has started on this clock that <see cref="NextWaitAsync" /> has not taken yet.
+    /// </summary>
+    public async Task WaitStartedAsync()
+    {
+        await _waits.Reader.WaitToReadAsync();
+    }
+
+    /// <summary>
     ///     Lets <paramref name="period" /> pass and waits until a timer that repeats has run; fails when none has in five seconds of
     ///     real time. Moving the clock alone is not enough: the fake clock leaves a due timer unrun when another thread is waking its
     ///     timers at that moment, as code that starts a timer of its own after every message it takes is, so the clock is nudged

@@ -21,7 +21,7 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 ///     A failure is told by what it means to the caller: a refusal with the code of T-Invest, a token it does not accept, a pause of the
 ///     requests, a transient failure (a cancel of the server and an unknown error among them) or an answer that cannot be the schedule (a
 ///     failure no retry mends, no day of the venue, a day without a date, a broken main session, two answers about one day); none is retried here, the next
-///     read comes on its own.
+///     read comes on its own. A read its caller cancels ends with <see cref="OperationCanceledException" />, not a failure of T-Invest.
 /// </summary>
 internal sealed class TInvestTradingScheduleClient(
     InstrumentsService.InstrumentsServiceClient instruments,
@@ -80,6 +80,11 @@ internal sealed class TInvestTradingScheduleClient(
         {
             return await instruments.TradingSchedulesAsync(request, headers, time.GetUtcNow().UtcDateTime + Timeout, cancellationToken);
         }
+        catch (RpcException exception) when (exception.StatusCode is StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+        {
+            // The caller cancelled the read, as a stop of the service does: a cancel, not a failure of T-Invest.
+            throw new OperationCanceledException("The read of the trading schedule was cancelled.", exception, cancellationToken);
+        }
         catch (RpcException exception)
             when (exception.StatusCode is StatusCode.InvalidArgument or StatusCode.FailedPrecondition or StatusCode.NotFound or StatusCode.OutOfRange)
         {
@@ -99,7 +104,7 @@ internal sealed class TInvestTradingScheduleClient(
         }
         catch (RpcException exception)
             when (exception.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Internal or StatusCode.Aborted or StatusCode.Unknown
-                  || exception.StatusCode is StatusCode.Cancelled && !cancellationToken.IsCancellationRequested)
+                  or StatusCode.Cancelled)
         {
             throw new TransientExchangeException($"T-Invest failed a read of the trading schedule: {exception.Status.Detail}", exception);
         }

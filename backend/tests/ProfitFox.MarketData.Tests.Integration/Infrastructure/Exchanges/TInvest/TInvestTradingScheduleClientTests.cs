@@ -243,6 +243,19 @@ public class TInvestTradingScheduleClientTests
     }
 
     [Test]
+    public void A_read_its_caller_cancels_is_a_cancel_and_not_a_failure_of_T_Invest()
+    {
+        // The call ends with CANCELLED when its token is cancelled, as when the service stops.
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        _api.Fail("TradingSchedules", StatusCode.Cancelled);
+
+        Assert.That(
+            () => _schedule.ReadAsync(Venue, Now, Now.AddDays(7), cancel.Token),
+            Throws.InstanceOf<OperationCanceledException>().With.Property(nameof(OperationCanceledException.CancellationToken)).EqualTo(cancel.Token));
+    }
+
+    [Test]
     public void A_refusal_with_a_text_tells_the_code_and_the_text()
     {
         _api.Fail("TradingSchedules", StatusCode.InvalidArgument, "30003", new Metadata { { "message", "from can't be less than the current date" } });
@@ -295,14 +308,6 @@ public class TInvestTradingScheduleClientTests
     }
 
     [Test]
-    public void An_answer_of_the_venue_without_days_fails_the_read()
-    {
-        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue));
-
-        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
-    }
-
-    [Test]
     public void An_answer_of_other_venues_only_fails_the_read_and_names_them()
     {
         _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule("MOEX", TInvestAnswers.TradingDay(Monday, trading: true, MainTrading(Monday))));
@@ -310,6 +315,14 @@ public class TInvestTradingScheduleClientTests
         ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
 
         Assert.That(failure!.Message, Does.Contain("MOEX"));
+    }
+
+    [Test]
+    public void An_answer_of_the_venue_without_days_fails_the_read()
+    {
+        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue));
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
     }
 
     [Test]

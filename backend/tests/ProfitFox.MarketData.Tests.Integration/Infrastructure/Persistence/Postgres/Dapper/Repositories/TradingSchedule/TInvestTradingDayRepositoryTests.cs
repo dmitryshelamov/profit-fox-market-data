@@ -92,4 +92,53 @@ public class TInvestTradingDayRepositoryTests
 
         Assert.That(stored, Is.EqualTo(new[] { monday, thursday, saturday }));
     }
+
+    [Test]
+    public async Task The_days_of_every_venue_come_one_a_date_from_the_venue_that_told_it_last()
+    {
+        await _repository.SaveAsync(Venue, [TInvestTradingDayGenerator.Generate(Friday), TInvestTradingDayGenerator.Generate(Monday)], ReadAt, CancellationToken.None);
+        await _repository.SaveAsync("MOEX", [TInvestTradingDayGenerator.GenerateWithoutSession(Friday), TInvestTradingDayGenerator.Generate(Thursday)], ReadAt.AddHours(1), CancellationToken.None);
+
+        IReadOnlyList<TInvestVenueTradingDay> stored = await _repository.GetOfEveryVenueAsync(Friday, Thursday, CancellationToken.None);
+
+        Assert.That(
+            stored,
+            Is.EqualTo(
+                new[]
+                {
+                    new TInvestVenueTradingDay("MOEX", TInvestTradingDayGenerator.GenerateWithoutSession(Friday)),
+                    new TInvestVenueTradingDay(Venue, TInvestTradingDayGenerator.Generate(Monday)),
+                    new TInvestVenueTradingDay("MOEX", TInvestTradingDayGenerator.Generate(Thursday))
+                }));
+    }
+
+    [Test]
+    public async Task The_days_of_every_venue_leave_out_a_venue_that_has_no_main_session_stored()
+    {
+        // MOEX told the days later, but never a main session: its intervals may be of other types, so its days stand for no other venue.
+        TInvestTradingDay friday = TInvestTradingDayGenerator.Generate(Friday);
+        await _repository.SaveAsync(Venue, [friday], ReadAt, CancellationToken.None);
+        await _repository.SaveAsync(
+            "MOEX",
+            [TInvestTradingDayGenerator.GenerateWithoutSession(Friday), TInvestTradingDayGenerator.GenerateWithoutSession(Monday)],
+            ReadAt.AddHours(1),
+            CancellationToken.None);
+
+        IReadOnlyList<TInvestVenueTradingDay> stored = await _repository.GetOfEveryVenueAsync(Friday, Monday, CancellationToken.None);
+
+        Assert.That(stored, Is.EqualTo(new[] { new TInvestVenueTradingDay(Venue, friday) }));
+    }
+
+    [Test]
+    public async Task The_venue_read_last_is_the_one_whose_days_were_saved_last()
+    {
+        string? none = await _repository.GetLastReadVenueAsync(CancellationToken.None);
+        await _repository.SaveAsync(Venue, [TInvestTradingDayGenerator.Generate(Monday)], ReadAt, CancellationToken.None);
+        await _repository.SaveAsync("MOEX", [TInvestTradingDayGenerator.Generate(Monday)], ReadAt.AddHours(1), CancellationToken.None);
+        string? moex = await _repository.GetLastReadVenueAsync(CancellationToken.None);
+        await _repository.SaveAsync(Venue, [TInvestTradingDayGenerator.Generate(Thursday)], ReadAt.AddHours(2), CancellationToken.None);
+        string? venue = await _repository.GetLastReadVenueAsync(CancellationToken.None);
+
+        Assert.That((none, moex, venue), Is.EqualTo(((string?)null, "MOEX", Venue)));
+    }
 }

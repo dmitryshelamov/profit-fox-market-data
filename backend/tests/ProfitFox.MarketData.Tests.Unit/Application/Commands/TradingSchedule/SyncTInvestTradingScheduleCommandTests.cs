@@ -67,6 +67,16 @@ public class SyncTInvestTradingScheduleCommandTests
     {
         var command = SyncTInvestTradingScheduleCommand.Ahead(Now, days: 7, venue: null);
 
-        Assert.That((command.From, command.To, command.RequestedAt), Is.EqualTo((Now, Now.AddDays(7), Now)));
+        Assert.That((command.From, command.To, command.RequestedAt, command.ReadsAhead), Is.EqualTo((Now, Now.AddDays(7), Now, true)));
+    }
+
+    [Test]
+    public void The_read_of_named_days_does_not_read_ahead()
+    {
+        var period = new TradingSchedulePeriod(new DateOnly(year: 2026, month: 11, day: 30), new DateOnly(year: 2026, month: 12, day: 3));
+
+        var command = SyncTInvestTradingScheduleCommand.ForDays(period, Now, venue: null);
+
+        Assert.That(command.ReadsAhead, Is.False);
     }
 }

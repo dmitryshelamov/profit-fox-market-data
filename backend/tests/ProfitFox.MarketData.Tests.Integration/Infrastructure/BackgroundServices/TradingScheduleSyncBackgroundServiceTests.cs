@@ -12,6 +12,7 @@ using NSubstitute;
 
 using ProfitFox.MarketData.Application.Commands.TradingSchedule.SyncTInvestTradingSchedule;
 using ProfitFox.MarketData.Application.Exceptions;
+using ProfitFox.MarketData.Application.Queries.TradingSchedule;
 using ProfitFox.MarketData.Infrastructure;
 using ProfitFox.MarketData.Infrastructure.BackgroundServices;
 using ProfitFox.MarketData.Tests.Integration.Time;
@@ -28,6 +29,12 @@ public class TradingScheduleSyncBackgroundServiceTests
         _time = new WatchedTimeProvider(Start);
         _logger = new FakeLogger<TradingScheduleSyncBackgroundService>();
         _sender = Substitute.For<ISender>();
+        _selected = Venue;
+        _sender.Send(Arg.Any<GetTInvestScheduleVenueQuery>(), Arg.Any<CancellationToken>())
+            .Returns(call => Task.FromResult<TInvestScheduleVenue?>(
+                ((GetTInvestScheduleVenueQuery)call[0]!).Setting is { Length: > 0 } setting
+                    ? new TInvestScheduleVenue(setting, SharesOnVenue: 0, SharesElsewhere: 240)
+                    : new TInvestScheduleVenue(_selected, SharesOnVenue: 240, SharesElsewhere: 0)));
         Answer(Read);
     }
 
@@ -59,6 +66,9 @@ public class TradingScheduleSyncBackgroundServiceTests
     private WatchedTimeProvider _time = null!;
     private FakeLogger<TradingScheduleSyncBackgroundService> _logger = null!;
     private ISender _sender = null!;
+
+    // The venue of most shares of the catalog, which the service asks for before each read and while it waits.
+    private string _selected = null!;
     private ServiceProvider? _services;
     private TradingScheduleSyncBackgroundService? _service;
 
@@ -125,6 +135,44 @@ public class TradingScheduleSyncBackgroundServiceTests
         return await _sent.Reader.ReadAsync().AsTask().WaitAsync(Wait);
     }
 
+    // Lets the waits of the service pass one by one, as it checks the venue every minute, until it sends its next read; with how long they
+    // lasted together. After a wait the service either reads or waits again, and it sends a read before it starts the wait after it.
+    private async Task<(SyncTInvestTradingScheduleCommand Read, TimeSpan Waited)> NextReadAsync()
+    {
+        TimeSpan waited = TimeSpan.Zero;
+
+        while (true)
+        {
+            TimeSpan wait = await _time.NextWaitAsync();
+            waited += wait;
+            _time.Advance(wait);
+
+            await Task.WhenAny(_sent.Reader.WaitToReadAsync().AsTask(), _time.WaitStartedAsync()).WaitAsync(Wait);
+
+            if (_sent.Reader.TryRead(out SyncTInvestTradingScheduleCommand? read))
+            {
+                return (read, waited);
+            }
+        }
+    }
+
+    [Test]
+    public async Task A_change_of_the_venue_of_most_shares_is_read_at_once()
+    {
+        await StartAsync();
+        await SentAsync();
+
+        _selected = "MOEX";
+        (SyncTInvestTradingScheduleCommand next, TimeSpan wait) = await NextReadAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(wait, Is.EqualTo(TimeSpan.FromMinutes(1)));
+            Assert.That(next.From, Is.EqualTo(Start.AddMinutes(1)));
+            Assert.That(_logger.Collector.GetSnapshot().Select(record => record.Message), Has.Some.Contain("MOEX"));
+        });
+    }
+
     [Test]
     public async Task A_failed_read_is_logged_and_the_next_comes_after_the_interval()
     {
@@ -132,9 +180,7 @@ public class TradingScheduleSyncBackgroundServiceTests
         await StartAsync();
         await SentAsync();
 
-        TimeSpan wait = await _time.NextWaitAsync();
-        _time.Advance(wait);
-        SyncTInvestTradingScheduleCommand next = await SentAsync();
+        (SyncTInvestTradingScheduleCommand next, TimeSpan wait) = await NextReadAsync();
 
         Assert.Multiple(() =>
         {
@@ -142,6 +188,21 @@ public class TradingScheduleSyncBackgroundServiceTests
             Assert.That(next.From, Is.EqualTo(Start.AddHours(1)));
             Assert.That(_logger.Collector.GetSnapshot().Select(record => record.Level), Does.Contain(LogLevel.Warning));
         });
+    }
+
+    [Test]
+    public async Task A_failed_read_of_a_new_venue_is_not_read_again_before_the_interval()
+    {
+        // A venue that fails is read again after the interval, as any failed read, not every minute.
+        await StartAsync();
+        await SentAsync();
+        _selected = "MOEX";
+        Fail(new TransientExchangeException("T-Invest is down."));
+        await NextReadAsync();
+
+        (SyncTInvestTradingScheduleCommand _, TimeSpan wait) = await NextReadAsync();
+
+        Assert.That(wait, Is.EqualTo(TimeSpan.FromMinutes(60)));
     }
 
     [Test]
@@ -163,14 +224,45 @@ public class TradingScheduleSyncBackgroundServiceTests
     {
         await StartAsync();
         await SentAsync();
-        await _time.NextWaitAsync();
 
         Save("TradingSchedule:IntervalMinutes", "15");
-        _time.Advance(TimeSpan.FromMinutes(60));
-        await SentAsync();
-        TimeSpan next = await _time.NextWaitAsync();
+        (_, TimeSpan first) = await NextReadAsync();
+        (_, TimeSpan next) = await NextReadAsync();
 
-        Assert.That(next, Is.EqualTo(TimeSpan.FromMinutes(15)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.EqualTo(TimeSpan.FromMinutes(60)));
+            Assert.That(next, Is.EqualTo(TimeSpan.FromMinutes(15)));
+        });
+    }
+
+    [Test]
+    public async Task A_new_setting_of_the_venue_is_read_at_once()
+    {
+        await StartAsync();
+        await SentAsync();
+
+        Save("TradingSchedule:TInvest:Exchange", "MOEX");
+        (SyncTInvestTradingScheduleCommand next, TimeSpan wait) = await NextReadAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(wait, Is.EqualTo(TimeSpan.FromMinutes(1)));
+            Assert.That(next.Venue, Is.EqualTo("MOEX"));
+        });
+    }
+
+    [Test]
+    public async Task A_read_ahead_T_Invest_told_short_is_warned_of_with_the_days_not_told_yet()
+    {
+        Answer(Read with { Untold = [new DateOnly(year: 2026, month: 12, day: 5), new DateOnly(year: 2026, month: 12, day: 6)] });
+        await StartAsync();
+        await SentAsync();
+        await _time.NextWaitAsync();
+
+        FakeLogRecord warning = _logger.Collector.GetSnapshot().Single(record => record.Level == LogLevel.Warning);
+
+        Assert.That(warning.Message, Does.Contain("2026-12-05").And.Contain("2026-12-06"));
     }
 
     [Test]
@@ -216,7 +308,7 @@ public class TradingScheduleSyncBackgroundServiceTests
 
         SyncTInvestTradingScheduleCommand command = await SentAsync();
 
-        Assert.That(command, Is.EqualTo(new SyncTInvestTradingScheduleCommand(Start, Start.AddDays(7), "", Start)));
+        Assert.That(command, Is.EqualTo(new SyncTInvestTradingScheduleCommand(Start, Start.AddDays(7), "", Start, ReadsAhead: true)));
     }
 
     [Test]
@@ -236,6 +328,17 @@ public class TradingScheduleSyncBackgroundServiceTests
     }
 
     [Test]
+    public async Task The_same_venue_is_read_again_after_the_interval()
+    {
+        await StartAsync();
+        await SentAsync();
+
+        (_, TimeSpan wait) = await NextReadAsync();
+
+        Assert.That(wait, Is.EqualTo(TimeSpan.FromMinutes(60)));
+    }
+
+    [Test]
     public async Task The_setting_of_the_venue_goes_with_the_read()
     {
         await StartAsync(exchange: "MOEX");
@@ -246,16 +349,27 @@ public class TradingScheduleSyncBackgroundServiceTests
     }
 
     [Test]
+    public async Task Weekdays_saved_without_a_main_session_and_without_a_check_are_warned_of()
+    {
+        Answer(Read with { UncheckedWeekdays = [new DateOnly(year: 2026, month: 12, day: 31)] });
+        await StartAsync();
+        await SentAsync();
+        await _time.NextWaitAsync();
+
+        FakeLogRecord warning = _logger.Collector.GetSnapshot().Single(record => record.Level == LogLevel.Warning);
+
+        Assert.That(warning.Message, Does.Contain("2026-12-31"));
+    }
+
+    [Test]
     public async Task Without_a_venue_the_read_is_tried_again_in_a_minute()
     {
         Answer(SyncTInvestTradingScheduleResult.NoVenue, Read);
         await StartAsync();
         await SentAsync();
 
-        TimeSpan wait = await _time.NextWaitAsync();
-        _time.Advance(wait);
-        SyncTInvestTradingScheduleCommand again = await SentAsync();
-        TimeSpan next = await _time.NextWaitAsync();
+        (SyncTInvestTradingScheduleCommand again, TimeSpan wait) = await NextReadAsync();
+        (_, TimeSpan next) = await NextReadAsync();
 
         Assert.Multiple(() =>
         {

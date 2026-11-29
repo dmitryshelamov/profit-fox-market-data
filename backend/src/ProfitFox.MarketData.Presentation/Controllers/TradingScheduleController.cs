@@ -83,12 +83,16 @@ public sealed class TradingScheduleController(ISender sender, IOptionsMonitor<Tr
     ///     <c>TradingSchedule:TInvest:DaysAhead</c> days; with <paramref name="from" /> and <paramref name="to" />, those days, from now on when
     ///     the period starts today. With <paramref name="dryRun" /> it saves nothing and answers 200 with what T-Invest told: the venue, the
     ///     types of the intervals, the days as a read would save them and why a read would not save them, if it would not; only a dry run
-    ///     takes <paramref name="exchange" />, a venue to try instead of the one the schedule is read of. Without a token of T-Invest, or before
-    ///     the catalog has a venue to read, it is a 400; a refusal of T-Invest is a 400 with its code; a token T-Invest does not accept or an
-    ///     answer that cannot be the schedule is a 502; a T-Invest that is unavailable or holds the requests is a 503.
+    ///     takes <paramref name="exchange" />, a venue to try instead of the one the schedule is read of. A read that keeps a stored main session
+    ///     that has started against an answer without one, leaves days ahead T-Invest did not tell yet or saves weekdays without a main session
+    ///     no check could judge answers 200 with those dates, and 204 otherwise; with <paramref name="force" />, which only a read of named
+    ///     days takes, it replaces the kept sessions. Without a token of T-Invest, or before the catalog has a venue to read, it is
+    ///     a 400; a refusal of T-Invest is a 400 with its code; a token T-Invest does not accept or an answer that cannot be the schedule is a
+    ///     502; a T-Invest that is unavailable or holds the requests is a 503.
     /// </summary>
     [HttpPost("tinvest/sync")]
     [ProducesResponseType<TradingScheduleDryRunInternal>(StatusCodes.Status200OK)]
+    [ProducesResponseType<TradingScheduleSyncInternal>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
@@ -98,8 +102,16 @@ public sealed class TradingScheduleController(ISender sender, IOptionsMonitor<Tr
         [FromQuery] DateOnly? to,
         [FromQuery] bool dryRun,
         [FromQuery] string? exchange,
+        [FromQuery] bool force,
         CancellationToken cancellationToken)
     {
+        if (force && (dryRun || from is null || to is null))
+        {
+            return Problem(
+                "Only a read of named days takes force: it replaces the stored main sessions of those days that have started, and a dry run saves nothing.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
         if (!dryRun && !string.IsNullOrWhiteSpace(exchange))
         {
             return Problem(
@@ -128,7 +140,7 @@ public sealed class TradingScheduleController(ISender sender, IOptionsMonitor<Tr
 
         try
         {
-            SyncTInvestTradingScheduleResult result = await sender.Send(command with { DryRun = dryRun }, cancellationToken);
+            SyncTInvestTradingScheduleResult result = await sender.Send(command with { DryRun = dryRun, Force = force }, cancellationToken);
 
             if (result is not { Venue: { } read, Answer: { } answer })
             {
@@ -137,7 +149,14 @@ public sealed class TradingScheduleController(ISender sender, IOptionsMonitor<Tr
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            return dryRun ? Ok(answer.ToDryRunInternal(read, result.Rejection)) : NoContent();
+            if (dryRun)
+            {
+                return Ok(answer.ToDryRunInternal(read, result.Rejection));
+            }
+
+            var told = new TradingScheduleSyncInternal(result.KeptSessions ?? [], result.Untold ?? [], result.UncheckedWeekdays ?? []);
+
+            return told is { KeptSessions.Count: 0, Untold.Count: 0, UncheckedWeekdays.Count: 0 } ? NoContent() : Ok(told);
         }
         catch (NotSupportedException exception)
         {

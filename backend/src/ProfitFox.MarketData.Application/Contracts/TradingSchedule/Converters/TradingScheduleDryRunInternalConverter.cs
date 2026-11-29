@@ -6,6 +6,6 @@ public static class TradingScheduleDryRunInternalConverter
 {
     public static TradingScheduleDryRunInternal ToDryRunInternal(this TInvestTradingSchedule answer, string venue, string? rejection)
     {
-        return new TradingScheduleDryRunInternal(venue, answer.IntervalTypes, [.. answer.Days.Select(day => day.ToInternal(TradingDaySource.Exchange))], rejection);
+        return new TradingScheduleDryRunInternal(venue, answer.IntervalTypes, [.. answer.Days.Select(day => day.ToInternal(venue))], rejection);
     }
 }

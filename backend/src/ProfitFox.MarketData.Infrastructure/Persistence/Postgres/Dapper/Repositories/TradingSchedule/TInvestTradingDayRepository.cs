@@ -24,6 +24,19 @@ internal sealed class TInvestTradingDayRepository(NpgsqlConnection connection, P
         return [.. rows.Select(TInvestTradingDayDbConverter.ToDomain)];
     }
 
+    public async Task<IReadOnlyList<TInvestVenueTradingDay>> GetOfEveryVenueAsync(DateOnly from, DateOnly to, CancellationToken cancellationToken)
+    {
+        IEnumerable<TInvestTradingDayDb> rows = await connection.QueryAsync<TInvestTradingDayDb>(
+            TInvestTradingDayRepositoryQueries.EveryVenue(from, to, transactions.Current, cancellationToken));
+
+        return [.. rows.Select(row => new TInvestVenueTradingDay(row.Venue, TInvestTradingDayDbConverter.ToDomain(row)))];
+    }
+
+    public async Task<string?> GetLastReadVenueAsync(CancellationToken cancellationToken)
+    {
+        return await connection.QuerySingleOrDefaultAsync<string?>(TInvestTradingDayRepositoryQueries.LastReadVenue(transactions.Current, cancellationToken));
+    }
+
     public async Task SaveAsync(string venue, IReadOnlyCollection<TInvestTradingDay> days, DateTimeOffset readAt, CancellationToken cancellationToken)
     {
         if (days.Count == 0)

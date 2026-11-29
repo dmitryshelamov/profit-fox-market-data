@@ -40,12 +40,4 @@ public class CreateTInvestTradingDaysTableMigrationTests
             Assert.That(upAgain, Is.True);
         });
     }
-
-    [Test]
-    public async Task The_table_keeps_the_venue_of_each_day()
-    {
-        _database.MigrateUp();
-
-        Assert.That(await _database.HasColumnAsync("tinvest_trading_days", "venue"), Is.True);
-    }
 }

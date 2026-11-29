@@ -60,6 +60,15 @@ internal sealed class ScratchDatabase : IAsyncDisposable
     }
 
     /// <summary>
+    ///     Applies the migrations the database does not have yet up to <paramref name="version" />.
+    /// </summary>
+    public void MigrateUp(long version)
+    {
+        using IServiceScope scope = _services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<IMigrationRunner>().MigrateUp(version);
+    }
+
+    /// <summary>
     ///     Undoes every migration after <paramref name="version" />, the newest first.
     /// </summary>
     public void MigrateDown(long version)
@@ -76,6 +85,33 @@ internal sealed class ScratchDatabase : IAsyncDisposable
     public async Task<bool> HasTableAsync(string table)
     {
         return await CountAsync($"SELECT count(*) FROM information_schema.tables WHERE table_name = '{table}'") > 0;
+    }
+
+    /// <summary>
+    ///     Runs a statement on the database, as rows a version of the code before stored.
+    /// </summary>
+    public async Task ExecuteAsync(string sql)
+    {
+        await ExecuteAsync(_connectionString, sql);
+    }
+
+    /// <summary>
+    ///     The text of the first column of each row the query gives, in its order.
+    /// </summary>
+    public async Task<string[]> ReadAsync(string sql)
+    {
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync();
+        var rows = new List<string>();
+
+        while (await reader.ReadAsync())
+        {
+            rows.Add(reader.GetValue(0).ToString()!);
+        }
+
+        return [.. rows];
     }
 
     private async Task<long> CountAsync(string sql)
