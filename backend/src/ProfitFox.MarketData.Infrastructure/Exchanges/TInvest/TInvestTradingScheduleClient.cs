@@ -20,7 +20,7 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 ///     Every read logs the venue and the types of the intervals of each day, which tell whether the rule of the main session fits the venue.
 ///     A failure is told by what it means to the caller: a refusal with the code of T-Invest, a token it does not accept, a pause of the
 ///     requests, a transient failure (a cancel of the server and an unknown error among them) or an answer that cannot be the schedule (a
-///     failure no retry mends, a day without a date, a broken main session, two answers about one day); none is retried here, the next
+///     failure no retry mends, no day of the venue, a day without a date, a broken main session, two answers about one day); none is retried here, the next
 ///     read comes on its own.
 /// </summary>
 internal sealed class TInvestTradingScheduleClient(
@@ -40,15 +40,16 @@ internal sealed class TInvestTradingScheduleClient(
         TradingSchedulesResponse response = await CallAsync(request, headers, cancellationToken);
         TradingSchedule[] schedules = [.. response.Exchanges.Where(schedule => string.Equals(schedule.Exchange, venue, StringComparison.OrdinalIgnoreCase))];
 
-        if (schedules.Length == 0)
-        {
-            logger.LogWarning(
-                "T-Invest told no schedule of the venue {Venue}, only of {Venues}.",
-                venue,
-                string.Join(", ", response.Exchanges.Select(schedule => schedule.Exchange)));
-        }
-
         TradingDay[] days = [.. schedules.SelectMany(schedule => schedule.Days)];
+
+        // An answer that tells nothing of the venue is not a schedule without days: it may be a venue T-Invest does not know.
+        if (days.Length == 0)
+        {
+            string others = string.Join(", ", response.Exchanges.Where(schedule => schedule.Days.Count > 0).Select(schedule => schedule.Exchange));
+
+            throw new ExchangeAnswerUnusableException(
+                $"T-Invest told no day of the venue {venue} from {from:O} to {to:O}" + (others.Length == 0 ? "." : $", only of {others}."));
+        }
 
         foreach (TradingDay day in days)
         {

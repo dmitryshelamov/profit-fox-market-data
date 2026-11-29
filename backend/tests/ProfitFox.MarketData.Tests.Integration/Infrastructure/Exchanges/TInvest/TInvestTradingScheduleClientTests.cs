@@ -295,6 +295,24 @@ public class TInvestTradingScheduleClientTests
     }
 
     [Test]
+    public void An_answer_of_the_venue_without_days_fails_the_read()
+    {
+        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue));
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
+    }
+
+    [Test]
+    public void An_answer_of_other_venues_only_fails_the_read_and_names_them()
+    {
+        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule("MOEX", TInvestAnswers.TradingDay(Monday, trading: true, MainTrading(Monday))));
+
+        ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(ReadAsync);
+
+        Assert.That(failure!.Message, Does.Contain("MOEX"));
+    }
+
+    [Test]
     public async Task Every_read_logs_the_venue_and_the_types_of_the_intervals_of_each_day()
     {
         _api.Respond(
@@ -323,7 +341,7 @@ public class TInvestTradingScheduleClientTests
     [Test]
     public async Task The_call_asks_for_the_venue_and_the_period_as_given_with_the_token()
     {
-        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue));
+        _api.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, TInvestAnswers.TradingDay(Monday, trading: true, MainTrading(Monday))));
 
         await _schedule.ReadAsync(Venue, Now, Now.AddDays(7), CancellationToken.None);
 

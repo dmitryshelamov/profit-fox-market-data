@@ -17,7 +17,7 @@ public interface ITInvestTradingScheduleClient
     /// <exception cref="ExchangePausedException">T-Invest limited the requests.</exception>
     /// <exception cref="TransientExchangeException">T-Invest is unavailable for now.</exception>
     /// <exception cref="ExchangeAnswerUnusableException">
-    ///     The answer cannot be the schedule: a day without a date or with a broken main session, two answers about one day, a failure no
+    ///     The answer cannot be the schedule: no day of the venue, a day without a date or with a broken main session, two answers about one day, a failure no
     ///     retry mends.
     /// </exception>
     Task<TInvestTradingSchedule> ReadAsync(string venue, DateTimeOffset from, DateTimeOffset to, CancellationToken cancellationToken);

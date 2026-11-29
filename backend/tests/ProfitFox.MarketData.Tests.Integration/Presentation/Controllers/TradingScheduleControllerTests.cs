@@ -259,7 +259,7 @@ public class TradingScheduleControllerTests
     public async Task A_dry_run_tries_the_exchange_it_names()
     {
         await ListShareAsync();
-        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule("MOEX"));
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule("MOEX", TradingDays(Today, count: 8)));
 
         HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?dryRun=true&exchange=MOEX", content: null);
         using var answer = JsonDocument.Parse(await sync.Content.ReadAsStringAsync());
@@ -360,6 +360,22 @@ public class TradingScheduleControllerTests
         {
             Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
             Assert.That(days.Select(day => day.GetProperty("source").GetString()), Is.EqualTo(Enumerable.Repeat("exchange", count: 5)));
+        });
+    }
+
+    [Test]
+    public async Task A_sync_of_an_answer_without_days_of_the_venue_is_a_bad_gateway()
+    {
+        await ListShareAsync();
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule("MOEX", TradingDays(Today, count: 8)));
+
+        HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync", content: null);
+        HttpResponseMessage dryRun = await _client.PostAsync("api/trading-schedule/tinvest/sync?dryRun=true", content: null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.BadGateway));
+            Assert.That(dryRun.StatusCode, Is.EqualTo(HttpStatusCode.BadGateway));
         });
     }
 
