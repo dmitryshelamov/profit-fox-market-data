@@ -16,4 +16,10 @@ internal sealed record TInvestShareDb
     public decimal QuantityStep { get; init; }
 
     public decimal MinQuantity { get; init; }
+
+    public required string Name { get; init; }
+
+    public bool ShortEnabled { get; init; }
+
+    public required string Venue { get; init; }
 }

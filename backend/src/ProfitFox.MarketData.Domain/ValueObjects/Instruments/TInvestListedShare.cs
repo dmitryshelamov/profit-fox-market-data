@@ -21,9 +21,26 @@ public sealed record TInvestListedShare : ListedInstrument
 
     public InstrumentRules Rules { get; }
 
+    /// <summary>
+    ///     The name of the company as T-Invest gives it: Сбер Банк; empty when T-Invest gives none.
+    /// </summary>
+    public string Name { get; }
+
+    /// <summary>
+    ///     Whether T-Invest lets the share be sold short.
+    /// </summary>
+    public bool ShortEnabled { get; }
+
+    /// <summary>
+    ///     The venue of T-Invest whose trading schedule the share keeps (<c>moex_mrng_evng_e_wknd_dlr</c>): an opaque id, as
+    ///     <see cref="Uid" />; empty when T-Invest gives none.
+    /// </summary>
+    public string Venue { get; }
+
     public override Exchange Exchange => Exchange.TInvest;
 
-    public TInvestListedShare(string uid, string ticker, InstrumentRules rules)
+    /// <exception cref="ArgumentException">The uid or the ticker is blank.</exception>
+    public TInvestListedShare(string uid, string ticker, InstrumentRules rules, string name = "", bool shortEnabled = false, string venue = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(uid);
         ArgumentException.ThrowIfNullOrWhiteSpace(ticker);
@@ -31,5 +48,8 @@ public sealed record TInvestListedShare : ListedInstrument
         Uid = uid;
         Ticker = ticker;
         Rules = rules;
+        Name = name;
+        ShortEnabled = shortEnabled;
+        Venue = venue;
     }
 }

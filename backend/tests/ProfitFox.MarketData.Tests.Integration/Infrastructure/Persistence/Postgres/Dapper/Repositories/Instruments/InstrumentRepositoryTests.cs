@@ -42,6 +42,23 @@ public class InstrumentRepositoryTests
     private IInstrumentRepository _repository = null!;
 
     [Test]
+    public async Task A_changed_name_of_a_share_replaces_the_stored_one()
+    {
+        Instrument instrument = InstrumentGenerator.Generate(TInvestListedShareGenerator.Generate("TCSG", uid: ShareUid, name: "Тинькофф"), Then, ShareId);
+        await _repository.SaveAsync([instrument], CancellationToken.None);
+        instrument.Refresh(TInvestListedShareGenerator.Generate("T", uid: ShareUid, name: "Т-Технологии"));
+
+        await _repository.SaveAsync([instrument], CancellationToken.None);
+        Instrument stored = (await _repository.GetAllAsync(CancellationToken.None)).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stored.Id, Is.EqualTo(ShareId));
+            Assert.That(((TInvestListedShare)stored.Listing).Name, Is.EqualTo("Т-Технологии"));
+        });
+    }
+
+    [Test]
     public async Task A_changed_symbol_type_replaces_the_stored_one()
     {
         Instrument instrument = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear(symbolType: BybitSymbolType.Innovation), Then, LinearId);
@@ -57,6 +74,25 @@ public class InstrumentRepositoryTests
             Assert.That(storedFirst, Is.EqualTo(BybitSymbolType.Innovation));
             Assert.That(stored.Id, Is.EqualTo(LinearId));
             Assert.That(((BybitListedInstrument)stored.Listing).SymbolType, Is.EqualTo(BybitSymbolType.Stock));
+        });
+    }
+
+    [Test]
+    public async Task A_share_whose_short_selling_was_forbidden_is_stored_without_it()
+    {
+        Instrument instrument = InstrumentGenerator.Generate(TInvestListedShareGenerator.Generate(uid: ShareUid, shortEnabled: true), Then, ShareId);
+        await _repository.SaveAsync([instrument], CancellationToken.None);
+        bool storedFirst = ((TInvestListedShare)(await _repository.GetAllAsync(CancellationToken.None)).Single().Listing).ShortEnabled;
+        instrument.Refresh(TInvestListedShareGenerator.Generate(uid: ShareUid, shortEnabled: false));
+
+        await _repository.SaveAsync([instrument], CancellationToken.None);
+        Instrument stored = (await _repository.GetAllAsync(CancellationToken.None)).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(storedFirst, Is.True);
+            Assert.That(stored.Id, Is.EqualTo(ShareId));
+            Assert.That(((TInvestListedShare)stored.Listing).ShortEnabled, Is.False);
         });
     }
 

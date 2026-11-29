@@ -34,6 +34,10 @@ public class TInvestSharesClientTests
 
     private const string SberUid = "e6123145-9665-43e0-8413-cd61b8aa9b13";
 
+    private const string AbioUid = "b2c3e5a1-2f4d-4c6b-9e8a-7d1f0c3b5a29";
+
+    private const string Venue = "moex_mrng_evng_e_wknd_dlr";
+
     private StubGrpcInvoker _api = null!;
     private ServiceProvider _services = null!;
     private TInvestSharesClient _shares = null!;
@@ -81,6 +85,20 @@ public class TInvestSharesClientTests
     }
 
     [Test]
+    public async Task A_share_is_listed_with_its_name_and_venue()
+    {
+        _api.Respond("Shares", TInvestAnswers.Shares(TInvestAnswers.Share("SBER", SberUid, name: "Сбер Банк", exchange: Venue)));
+
+        TInvestListedShare listed = (await _shares.ListAsync(CancellationToken.None)).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(listed.Name, Is.EqualTo("Сбер Банк"));
+            Assert.That(listed.Venue, Is.EqualTo(Venue));
+        });
+    }
+
+    [Test]
     public async Task A_share_of_tqbr_in_roubles_is_listed_with_its_price_step_and_lot()
     {
         _api.Respond("Shares", TInvestAnswers.Shares(TInvestAnswers.Share("SBER", SberUid, lot: 10, priceStep: 0.01m)));
@@ -88,6 +106,20 @@ public class TInvestSharesClientTests
         IReadOnlyList<TInvestListedShare> listed = await _shares.ListAsync(CancellationToken.None);
 
         Assert.That(listed, Is.EqualTo(new[] { new TInvestListedShare(SberUid, "SBER", new InstrumentRules(tickSize: 0.01m, quantityStep: 10m, minQuantity: 10m)) }));
+    }
+
+    [Test]
+    public async Task A_share_without_short_selling_stays_in_the_catalog()
+    {
+        _api.Respond(
+            "Shares",
+            TInvestAnswers.Shares(TInvestAnswers.Share("SBER", SberUid, shortEnabled: true), TInvestAnswers.Share("ABIO", AbioUid, shortEnabled: false)));
+
+        IReadOnlyList<TInvestListedShare> listed = await _shares.ListAsync(CancellationToken.None);
+
+        Assert.That(
+            listed.Select(share => (share.Ticker, share.ShortEnabled)),
+            Is.EqualTo(new[] { ("SBER", true), ("ABIO", false) }));
     }
 
     [Test]

@@ -34,7 +34,8 @@ internal static class InstrumentRepositoryQueries
     private const string TInvestSelect = $"""
                                           SELECT {InstrumentColumns},
                                                  s.instrument_id AS "InstrumentId", s.uid, s.ticker, s.tick_size AS "TickSize",
-                                                 s.quantity_step AS "QuantityStep", s.min_quantity AS "MinQuantity"
+                                                 s.quantity_step AS "QuantityStep", s.min_quantity AS "MinQuantity", s.name,
+                                                 s.short_enabled AS "ShortEnabled", s.venue
                                           FROM instruments i
                                           JOIN tinvest_shares s ON s.instrument_id = i.id
                                           """;
@@ -76,16 +77,21 @@ internal static class InstrumentRepositoryQueries
                                           """;
 
     private const string UpsertTInvestSql = """
-                                            INSERT INTO tinvest_shares (instrument_id, uid, ticker, tick_size, quantity_step, min_quantity)
+                                            INSERT INTO tinvest_shares (instrument_id, uid, ticker, tick_size, quantity_step, min_quantity, name,
+                                                                        short_enabled, venue)
                                             SELECT * FROM unnest(
                                                 @InstrumentIds::uuid[], @Uids::text[], @Tickers::text[], @TickSizes::numeric[],
-                                                @QuantitySteps::numeric[], @MinQuantities::numeric[])
+                                                @QuantitySteps::numeric[], @MinQuantities::numeric[], @Names::text[], @ShortEnableds::boolean[],
+                                                @Venues::text[])
                                             ON CONFLICT (instrument_id) DO UPDATE SET
                                                 uid = EXCLUDED.uid,
                                                 ticker = EXCLUDED.ticker,
                                                 tick_size = EXCLUDED.tick_size,
                                                 quantity_step = EXCLUDED.quantity_step,
-                                                min_quantity = EXCLUDED.min_quantity
+                                                min_quantity = EXCLUDED.min_quantity,
+                                                name = EXCLUDED.name,
+                                                short_enabled = EXCLUDED.short_enabled,
+                                                venue = EXCLUDED.venue
                                             """;
 
     public static CommandDefinition AllBybit(IDbTransaction? transaction, CancellationToken cancellationToken)
@@ -151,7 +157,10 @@ internal static class InstrumentRepositoryQueries
             Tickers = rows.Select(row => row.Ticker).ToArray(),
             TickSizes = rows.Select(row => row.TickSize).ToArray(),
             QuantitySteps = rows.Select(row => row.QuantityStep).ToArray(),
-            MinQuantities = rows.Select(row => row.MinQuantity).ToArray()
+            MinQuantities = rows.Select(row => row.MinQuantity).ToArray(),
+            Names = rows.Select(row => row.Name).ToArray(),
+            ShortEnableds = rows.Select(row => row.ShortEnabled).ToArray(),
+            Venues = rows.Select(row => row.Venue).ToArray()
         };
 
         return new CommandDefinition(UpsertTInvestSql, columns, transaction, cancellationToken: cancellationToken);

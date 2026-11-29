@@ -6,7 +6,7 @@ namespace ProfitFox.MarketData.Tests.Integration.Grpc;
 
 /// <summary>
 ///     Answers of the Invest API of T-Invest, for <see cref="StubGrpcInvoker" />: by default a share of TQBR in roubles that trades through
-///     the API, with a lot of 10 and a price step of a kopeck.
+///     the API, with a lot of 10 and a price step of a kopeck, no name, no venue and short selling not allowed.
 /// </summary>
 internal static class TInvestAnswers
 {
@@ -24,12 +24,18 @@ internal static class TInvestAnswers
         decimal priceStep = 0.01m,
         string classCode = "TQBR",
         string currency = "rub",
-        bool apiTrade = true)
+        bool apiTrade = true,
+        string name = "",
+        bool shortEnabled = false,
+        string exchange = "")
     {
         return new Share
         {
             Ticker = ticker,
             Uid = uid,
+            Name = name,
+            ShortEnabledFlag = shortEnabled,
+            Exchange = exchange,
             Lot = lot,
             ClassCode = classCode,
             Currency = currency,

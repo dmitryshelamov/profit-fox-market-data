@@ -8,16 +8,16 @@ T-Invest токеном сервиса; её результаты записыв
 
 ## 1. Название, признак шорта и площадка в каталоге
 
-- [ ] 1.1 `Name`, `ShortEnabled`, `Venue` у `TInvestListedShare` (решение 8) и в `TInvestListedShareGenerator`; пустые
+- [x] 1.1 `Name`, `ShortEnabled`, `Venue` у `TInvestListedShare` (решение 8) и в `TInvestListedShareGenerator`; пустые
   название и площадка допустимы. Проверить юнит-тестами: листинги одной акции с разным признаком, названием или
   площадкой не равны; листинг с пустым названием создаётся.
-- [ ] 1.2 `TInvestShareConverter` берёт `Share.Name`, `Share.ShortEnabledFlag`, `Share.Exchange`; `TInvestAnswers.Share`
+- [x] 1.2 `TInvestShareConverter` берёт `Share.Name`, `Share.ShortEnabledFlag`, `Share.Exchange`; `TInvestAnswers.Share`
   получает параметры `name`, `shortEnabled`, `exchange`. Проверить тестом клиента сценарии «Акция без шорта» и «Название
   и площадка акции» требования «Акции T-Invest в каталоге».
-- [ ] 1.3 Миграция `tinvest_shares`: `name text NOT NULL DEFAULT ''`, `short_enabled boolean NOT NULL DEFAULT false`,
+- [x] 1.3 Миграция `tinvest_shares`: `name text NOT NULL DEFAULT ''`, `short_enabled boolean NOT NULL DEFAULT false`,
   `venue text NOT NULL DEFAULT ''`; `InstrumentRepository` пишет и читает их. Проверить интеграционными тестами сценарии
   «Шорт запретили» и «Название сменилось» и откат миграции (`Down`).
-- [ ] 1.4 `Name` и `ShortEnabled` в `TInvestListedShareInternal` и его конвертере; площадка в ответ не идёт. Проверить
+- [x] 1.4 `Name` и `ShortEnabled` в `TInvestListedShareInternal` и его конвертере; площадка в ответ не идёт. Проверить
   интеграционным тестом контроллера сценарии «Акция в ответе» и «У Bybit признака нет» требования «Листинг акции
   T-Invest в ответе» и то, что поля площадки в листинге нет.
 
