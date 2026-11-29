@@ -178,3 +178,59 @@ The owner, the token of T-Invest, typed into the server and never shown:
 ```bash
 ssh -t 192.168.8.213 'umask 077 && read -rsp "T-Invest token: " token && echo && printf "MARKETDATA_TINVEST_TOKEN=%s\n" "$token" >> ~/profit-fox-market-data/.env.prod'
 ```
+
+## Trading schedule
+
+The main session of the shares of T-Invest by day: the continuous trading and the closing auction of MOEX. The service reads it from
+T-Invest (`TradingSchedules`) when it starts and every `TradingSchedule:IntervalMinutes` (60), from now on for
+`TradingSchedule:TInvest:DaysAhead` days (7), and keeps every day it was told. The venue it reads is
+`TradingSchedule:TInvest:Exchange` or, while that is empty, the venue of most listed shares of the catalog; that schedule counts for
+every share. A past day T-Invest did not tell comes from the calendar `TradingSchedule:TInvest:Calendar` of the settings: periods of
+hours in Moscow, non-trading dates and trading weekends. Today and the days ahead come only from T-Invest.
+
+```bash
+curl -s 'http://localhost:5236/api/trading-schedule/tinvest?from=2026-11-27&to=2026-12-07'
+```
+
+```json
+[
+  {
+    "date": "2026-11-30",
+    "mainSession": {
+      "start": "2026-11-30T07:00:00+00:00",
+      "end": "2026-11-30T15:55:00+00:00",
+      "closingAuctionEnd": "2026-11-30T16:00:00+00:00"
+    },
+    "source": "exchange"
+  },
+  { "date": "2026-12-05", "mainSession": null, "source": "exchange" }
+]
+```
+
+- `from` and `to` are dates of the trading, `YYYY-MM-DD`, both included and both required, at most 366 days; for TQBR the day of the
+  trading is the calendar day of Moscow. A period that ends before it starts or is longer is a `400`.
+- The days come by date. `mainSession` holds UTC moments: `start` and `end` of the continuous trading (its last minute candle opens a
+  minute before `end`) and `closingAuctionEnd`, the end of the closing auction, whose price comes in the candle between `end` and
+  `closingAuctionEnd`. `source` is `exchange` when T-Invest told the day and `calendar` when the calendar of the settings gave it.
+- `"mainSession": null` means the day has no main session: a holiday, a weekend. A day missing from the answer means the service does
+  not know it, as tomorrow before T-Invest told it or a day before the first period of the calendar: do not trade on it.
+- Until task 6.4 of the change `add-trading-schedule` has checked how T-Invest tells the weekend session (the next one is 5–6 December
+  2026), do not trade on a Saturday or a Sunday by this schedule.
+
+`POST api/trading-schedule/tinvest/sync` reads the schedule from T-Invest now; without a period, as the background does, and with
+`from` and `to`, those days from the start of `from` to the end of `to` in UTC, from now on when `from` is today. A period that starts
+earlier goes as it is: that is how to try whether T-Invest gives past days.
+
+```bash
+curl -s -i -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?from=2026-11-30&to=2026-12-03'
+```
+
+| Answer | When |
+|---|---|
+| `204` | the days of the answer are saved |
+| `400` | no token of T-Invest, no venue yet (sync the catalog first), half a period or a wrong one, or T-Invest refused the request: then `code` is its code, such as `30003`, and `text` its text, if it gave one |
+| `502` | T-Invest does not accept the token, or its answer names no main session on any of five weekdays or more (nothing is saved) |
+| `503` | T-Invest is unavailable or holds the requests (`Retry-After`) |
+
+Every read logs the venue and the types of the intervals of each day, and the background read how many listed shares are on the venue
+and on others.

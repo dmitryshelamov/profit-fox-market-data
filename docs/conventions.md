@@ -28,7 +28,8 @@ and this file is silent, ask which to follow.
   funding rates of the instruments, point by point, and the payments their exchange settled, as far as storage holds them),
   `Liquidations` (the liquidations of the instruments, summed by the minute and by the side of the liquidated positions),
   `LongShortRatio` (the shares of the accounts net long and net short in the instruments, a point every five minutes, as far as
-  storage holds it).
+  storage holds it), `TradingSchedule` (the main session of the shares of T-Invest by day, as T-Invest told it, and the calendar of the
+  settings for the past days it no longer tells).
 - `Entities/<Area>` holds entities, `Entities/<Area>/Enums` the enums and their pure extensions (`BybitContractTypeExtensions`).
   `Entities/Base` holds `AggregateRoot`; `Events` holds `IDomainEvent`. Both are the shared base copied from profit-fox and stay
   even while no aggregate raises an event.
