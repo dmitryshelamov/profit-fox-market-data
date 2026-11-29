@@ -145,6 +145,20 @@ public class TradingScheduleSyncBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_main_session_kept_against_the_answer_is_warned_of()
+    {
+        var monday = new DateOnly(year: 2026, month: 11, day: 30);
+        Answer(Read with { KeptSessions = [monday] });
+        await StartAsync();
+        await SentAsync();
+        await _time.NextWaitAsync();
+
+        FakeLogRecord warning = _logger.Collector.GetSnapshot().Single(record => record.Level == LogLevel.Warning);
+
+        Assert.That(warning.Message, Does.Contain("2026-11-30"));
+    }
+
+    [Test]
     public async Task A_new_interval_applies_from_the_next_wait()
     {
         await StartAsync();

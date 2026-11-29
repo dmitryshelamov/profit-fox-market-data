@@ -68,6 +68,13 @@ internal sealed class TradingScheduleSyncBackgroundService(
                 result.SharesOnVenue,
                 result.SharesElsewhere);
 
+            if (result.KeptSessions is { Count: > 0 } kept)
+            {
+                logger.LogWarning(
+                    "T-Invest named {Dates} without a main session after the stored one had started; the stored main sessions are kept.",
+                    string.Join(", ", kept.Select(date => date.ToString("O"))));
+            }
+
             if (result.SharesElsewhere > 0)
             {
                 logger.LogWarning(

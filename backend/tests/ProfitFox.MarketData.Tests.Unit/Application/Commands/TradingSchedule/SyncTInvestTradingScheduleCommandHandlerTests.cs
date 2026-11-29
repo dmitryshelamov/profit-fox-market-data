@@ -26,6 +26,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         _days.SaveAsync(Arg.Any<string>(), Arg.Do<IReadOnlyCollection<TInvestTradingDay>>(saved => _saved = saved), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
         Catalog(Share(Venue));
         Answer(Days(Monday, count: 8, date => TInvestTradingDayGenerator.Generate(date)));
+        Stored();
 
         _handler = new SyncTInvestTradingScheduleCommandHandler(_schedule, _instruments, _days);
     }
@@ -50,6 +51,11 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
     private void Catalog(params Instrument[] shares)
     {
         _instruments.GetByExchangeAsync(Exchange.TInvest, Arg.Any<CancellationToken>()).Returns(shares);
+    }
+
+    private void Stored(params TInvestTradingDay[] stored)
+    {
+        _days.GetAsync(Venue, Arg.Any<DateOnly>(), Arg.Any<DateOnly>(), Arg.Any<CancellationToken>()).Returns(stored);
     }
 
     private void Answer(params TInvestTradingDay[] days)
@@ -161,6 +167,40 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         {
             Assert.That(_saved, Is.EqualTo(days));
             _days.Received(1).SaveAsync(Venue, Arg.Any<IReadOnlyCollection<TInvestTradingDay>>(), Now, Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Test]
+    public async Task A_read_after_a_stored_main_session_started_keeps_it_when_T_Invest_names_none()
+    {
+        // The read at Monday noon comes after the session of Monday started at 07:00: T-Invest may cut the intervals by the moment asked.
+        Stored(TInvestTradingDayGenerator.Generate(Monday));
+        TInvestTradingDay[] days = Days(Monday, count: 8, date => date == Monday ? TInvestTradingDayGenerator.GenerateWithoutSession(date) : TInvestTradingDayGenerator.Generate(date));
+        Answer(days);
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_saved, Is.EqualTo(days.Skip(1)));
+            Assert.That(result.KeptSessions, Is.EqualTo(new[] { Monday }));
+        });
+    }
+
+    [Test]
+    public async Task A_read_before_a_stored_main_session_starts_may_take_it_away()
+    {
+        DateOnly tuesday = Monday.AddDays(1);
+        Stored(TInvestTradingDayGenerator.Generate(tuesday));
+        TInvestTradingDay[] days = Days(Monday, count: 8, date => date == tuesday ? TInvestTradingDayGenerator.GenerateWithoutSession(date) : TInvestTradingDayGenerator.Generate(date));
+        Answer(days);
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_saved, Is.EqualTo(days));
+            Assert.That(result.KeptSessions, Is.Empty);
         });
     }
 

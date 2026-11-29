@@ -5,7 +5,9 @@ namespace ProfitFox.MarketData.Application.Commands.TradingSchedule.SyncTInvestT
 /// <summary>
 ///     What a read of the trading schedule did: the <see cref="Venue" /> it read and how many listed shares of the catalog are on it and on
 ///     other venues, and how many <see cref="Days" /> it saved, none on a dry run. <see cref="Answer" /> is what T-Invest told, and
-///     <see cref="Rejection" /> why a read would not save it, null when it would; a read that is not a dry run fails instead. <see cref="NoVenue" />
+///     <see cref="Rejection" /> why a read would not save it, null when it would; a read that is not a dry run fails instead.
+///     <see cref="KeptSessions" /> are the days T-Invest named without a main session after their stored one had started, which kept it.
+///     <see cref="NoVenue" />
 ///     when there was no venue to read: none was set and the catalog had no listed share with one.
 /// </summary>
 public sealed record SyncTInvestTradingScheduleResult(
@@ -14,7 +16,8 @@ public sealed record SyncTInvestTradingScheduleResult(
     int SharesElsewhere,
     int Days,
     TInvestTradingSchedule? Answer = null,
-    string? Rejection = null)
+    string? Rejection = null,
+    IReadOnlyList<DateOnly>? KeptSessions = null)
 {
     public static readonly SyncTInvestTradingScheduleResult NoVenue = new SyncTInvestTradingScheduleResult(Venue: null, SharesOnVenue: 0, SharesElsewhere: 0, Days: 0);
 }

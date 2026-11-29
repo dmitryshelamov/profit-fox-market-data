@@ -17,7 +17,9 @@ namespace ProfitFox.MarketData.Application.Commands.TradingSchedule.SyncTInvestT
 ///     the period is not saved. An answer that misses a day it must tell is a failed read and saves nothing, and so is one with five weekdays
 ///     or more in the period and no main session on any weekday of the answer: a venue that tells its sessions by other types would make
 ///     every day one without trading. The longest run of weekdays without trading on MOEX is three (31 December, 1 and 2 January), and a
-///     read of seven days ahead always holds five. A dry run saves nothing and gives the answer with the reason a read would not save it.
+///     read of seven days ahead always holds five. A read made once a stored main session has started never takes it away: T-Invest may cut
+///     the intervals by the moment it is asked, and a day whose session went on or is going on would read as one without trading. A dry
+///     run saves nothing and gives the answer with the reason a read would not save it.
 /// </summary>
 internal sealed class SyncTInvestTradingScheduleCommandHandler(
     ITInvestTradingScheduleClient schedule,
@@ -51,10 +53,17 @@ internal sealed class SyncTInvestTradingScheduleCommandHandler(
             throw new ExchangeAnswerUnusableException(rejection);
         }
 
-        TInvestTradingDay[] asked = [.. answer.Days.Where(day => day.Date >= first && day.Date <= last)];
-        await days.SaveAsync(venue.Name, asked, request.RequestedAt, cancellationToken);
+        IReadOnlyList<TInvestTradingDay> stored = await days.GetAsync(venue.Name, first, last, cancellationToken);
+        var started = stored
+            .Where(day => day.MainSession is { } session && session.Start <= request.RequestedAt)
+            .Select(day => day.Date)
+            .ToHashSet();
+        DateOnly[] kept = [.. answer.Days.Where(day => day.MainSession is null && started.Contains(day.Date)).Select(day => day.Date)];
+        TInvestTradingDay[] saved = [.. answer.Days.Where(day => day.Date >= first && day.Date <= last && !kept.Contains(day.Date))];
 
-        return new SyncTInvestTradingScheduleResult(venue.Name, venue.SharesOnVenue, venue.SharesElsewhere, asked.Length, answer);
+        await days.SaveAsync(venue.Name, saved, request.RequestedAt, cancellationToken);
+
+        return new SyncTInvestTradingScheduleResult(venue.Name, venue.SharesOnVenue, venue.SharesElsewhere, saved.Length, answer, KeptSessions: kept);
     }
 
     // Why the answer is not a schedule to save, or null when it is. The days from first to last are those the period touches; the last one is

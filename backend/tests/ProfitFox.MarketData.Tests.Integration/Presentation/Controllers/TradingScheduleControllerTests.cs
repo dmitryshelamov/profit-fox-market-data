@@ -306,6 +306,24 @@ public class TradingScheduleControllerTests
     }
 
     [Test]
+    public async Task A_sync_after_the_session_of_today_started_does_not_take_it_away()
+    {
+        await StoreAsync(TInvestTradingDayGenerator.Generate(Today));
+        TradingDay[] days = TradingDays(Today, count: 8);
+        days[0] = TInvestAnswers.TradingDay(Today, trading: false);
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, days));
+
+        HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync", content: null);
+        JsonElement today = (await DaysAsync("2026-11-30", "2026-11-30")).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.NoContent));
+            Assert.That(today.GetProperty("mainSession").GetProperty("start").GetString(), Is.EqualTo("2026-11-30T07:00:00+00:00"));
+        });
+    }
+
+    [Test]
     public async Task A_sync_asked_for_days_from_today_reads_from_now_to_the_end_of_the_last_day()
     {
         await ListShareAsync();
