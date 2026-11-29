@@ -25,7 +25,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         _saved = null;
         _days.SaveAsync(Arg.Any<string>(), Arg.Do<IReadOnlyCollection<TInvestTradingDay>>(saved => _saved = saved), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>());
         Catalog(Share(Venue));
-        Answer();
+        Answer(Days(Monday, count: 8, date => TInvestTradingDayGenerator.Generate(date)));
 
         _handler = new SyncTInvestTradingScheduleCommandHandler(_schedule, _instruments, _days);
     }
@@ -63,9 +63,20 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
             .Returns(new TInvestTradingSchedule(days, intervalTypes));
     }
 
+    // Seven days ahead from Monday noon, as the background reads: Monday to the next Monday by the dates of Moscow.
     private Task<SyncTInvestTradingScheduleResult> SyncAsync(string? venue = null, bool dryRun = false)
     {
-        return _handler.Handle(new SyncTInvestTradingScheduleCommand(Now, Now.AddDays(8), venue, Now, dryRun), CancellationToken.None);
+        return _handler.Handle(SyncTInvestTradingScheduleCommand.Ahead(Now, days: 7, venue) with { DryRun = dryRun }, CancellationToken.None);
+    }
+
+    private Task<SyncTInvestTradingScheduleResult> SyncAsync(DateTimeOffset from, DateTimeOffset to)
+    {
+        return _handler.Handle(new SyncTInvestTradingScheduleCommand(from, to, Venue: null, Now), CancellationToken.None);
+    }
+
+    private static DateTimeOffset MoscowMidnight(DateOnly date)
+    {
+        return new DateTimeOffset(date, TimeOnly.MinValue, TimeSpan.FromHours(3));
     }
 
     private Task AskedAsync(string venue)
@@ -111,6 +122,16 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
     }
 
     [Test]
+    public async Task A_dry_run_tells_the_days_of_the_period_T_Invest_did_not_name()
+    {
+        Answer(Days(Monday, count: 2, date => TInvestTradingDayGenerator.Generate(date)));
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync(dryRun: true);
+
+        Assert.That(result.Rejection, Does.Contain("2026-12-02").And.Contain("2026-12-06"));
+    }
+
+    [Test]
     public void A_failed_read_saves_nothing()
     {
         _schedule.ReadAsync(Arg.Any<string>(), Arg.Any<DateTimeOffset>(), Arg.Any<DateTimeOffset>(), Arg.Any<CancellationToken>())
@@ -134,7 +155,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
             date => trading.Contains(date) ? TInvestTradingDayGenerator.Generate(date) : TInvestTradingDayGenerator.GenerateWithoutSession(date));
         Answer(days);
 
-        await SyncAsync();
+        await SyncAsync(MoscowMidnight(newYearsEve), MoscowMidnight(newYearsEve.AddDays(8)));
 
         Assert.Multiple(() =>
         {
@@ -144,12 +165,26 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
     }
 
     [Test]
+    public void A_read_that_misses_a_day_of_the_period_is_a_failed_read_and_saves_nothing()
+    {
+        Answer([.. Days(Monday, count: 8, date => TInvestTradingDayGenerator.Generate(date)).Where(day => day.Date != Monday.AddDays(3))]);
+
+        ExchangeAnswerUnusableException? failure = Assert.ThrowsAsync<ExchangeAnswerUnusableException>(() => SyncAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failure!.Message, Does.Contain("2026-12-03"));
+            Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
+    }
+
+    [Test]
     public async Task A_short_read_without_a_main_session_is_saved()
     {
         var saturday = new DateOnly(year: 2026, month: 12, day: 5);
         Answer([], TInvestTradingDayGenerator.GenerateWithoutSession(saturday));
 
-        await SyncAsync();
+        await SyncAsync(MoscowMidnight(saturday), MoscowMidnight(saturday.AddDays(1)));
 
         Assert.That(_saved, Is.EqualTo(new[] { TInvestTradingDayGenerator.GenerateWithoutSession(saturday) }));
     }
@@ -165,6 +200,15 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
     }
 
     [Test]
+    public void A_week_whose_only_main_session_is_on_a_weekend_is_a_failed_read()
+    {
+        var saturday = new DateOnly(year: 2026, month: 12, day: 5);
+        Answer(Days(Monday, count: 8, date => date == saturday ? TInvestTradingDayGenerator.Generate(date) : TInvestTradingDayGenerator.GenerateWithoutSession(date)));
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(() => SyncAsync());
+    }
+
+    [Test]
     public void A_week_without_any_main_session_is_a_failed_read_and_saves_nothing()
     {
         Answer(["regular_trading_session"], Days(Monday, count: 8, TInvestTradingDayGenerator.GenerateWithoutSession));
@@ -175,6 +219,23 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
         {
             Assert.That(failure!.Message, Does.Contain("regular_trading_session"));
             Assert.That(_days.ReceivedCalls(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task Only_the_days_of_the_period_count_and_are_saved()
+    {
+        // Monday to Thursday by the dates of Moscow: four weekdays, too few for a week without trading to fail.
+        var thursday = new DateOnly(year: 2026, month: 12, day: 3);
+        TInvestTradingDay[] days = Days(Monday.AddDays(-3), count: 9, TInvestTradingDayGenerator.GenerateWithoutSession);
+        Answer(["regular_trading_session"], days);
+
+        SyncTInvestTradingScheduleResult result = await SyncAsync(MoscowMidnight(Monday), MoscowMidnight(thursday.AddDays(1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_saved?.Select(day => day.Date), Is.EqualTo(new[] { Monday, Monday.AddDays(1), Monday.AddDays(2), thursday }));
+            Assert.That(result.Days, Is.EqualTo(4));
         });
     }
 
@@ -215,7 +276,7 @@ public class SyncTInvestTradingScheduleCommandHandlerTests
     {
         await SyncAsync();
 
-        await _schedule.Received(1).ReadAsync(Venue, Now, Now.AddDays(8), Arg.Any<CancellationToken>());
+        await _schedule.Received(1).ReadAsync(Venue, Now, Now.AddDays(7), Arg.Any<CancellationToken>());
     }
 
     [Test]

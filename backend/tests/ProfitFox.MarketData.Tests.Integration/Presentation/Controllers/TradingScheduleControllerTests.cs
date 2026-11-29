@@ -108,6 +108,23 @@ public class TradingScheduleControllerTests
         return new DateTimeOffset(date, new TimeOnly(hour, minute), TimeSpan.Zero);
     }
 
+    // A day of the schedule for each of count dates from from on: a weekday with the main session of 10:00–18:55 in Moscow, a weekend day
+    // without trading.
+    private static TradingDay[] TradingDays(DateOnly from, int count)
+    {
+        return
+        [
+            .. Enumerable.Range(start: 0, count)
+                .Select(offset => from.AddDays(offset))
+                .Select(date => date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday
+                    ? TInvestAnswers.TradingDay(date, trading: false)
+                    : TInvestAnswers.TradingDay(
+                        date,
+                        trading: true,
+                        TInvestAnswers.Interval("regular_trading_session_main", At(date, hour: 7, minute: 0), At(date, hour: 15, minute: 55))))
+        ];
+    }
+
     private static TradingSchedulesRequest AskedOf(StubGrpcCall call)
     {
         return (TradingSchedulesRequest)call.Request;
@@ -208,17 +225,8 @@ public class TradingScheduleControllerTests
     [Test]
     public async Task A_dry_run_answers_what_T_Invest_told_and_saves_nothing()
     {
-        var saturday = new DateOnly(year: 2026, month: 12, day: 5);
         await ListShareAsync();
-        _app.TInvest.Respond(
-            "TradingSchedules",
-            TInvestAnswers.TradingSchedule(
-                Venue,
-                TInvestAnswers.TradingDay(
-                    Today,
-                    trading: true,
-                    TInvestAnswers.Interval("regular_trading_session_main", At(Today, hour: 7, minute: 0), At(Today, hour: 15, minute: 55))),
-                TInvestAnswers.TradingDay(saturday, trading: false)));
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, TradingDays(Today, count: 8)));
 
         HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?dryRun=true", content: null);
         using var answer = JsonDocument.Parse(await sync.Content.ReadAsStringAsync());
@@ -232,9 +240,9 @@ public class TradingScheduleControllerTests
             Assert.That(
                 answer.RootElement.GetProperty("intervalTypes").EnumerateArray().Select(type => type.GetString()),
                 Is.EqualTo(new[] { "regular_trading_session_main" }));
-            Assert.That(days.Select(day => day.GetProperty("date").GetString()), Is.EqualTo(new[] { "2026-11-30", "2026-12-05" }));
+            Assert.That(days.Select(day => day.GetProperty("date").GetString()).Last(), Is.EqualTo("2026-12-07"));
             Assert.That(days[0].GetProperty("mainSession").GetProperty("end").GetString(), Is.EqualTo("2026-11-30T15:55:00+00:00"));
-            Assert.That(days[1].GetProperty("mainSession").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(days[5].GetProperty("mainSession").ValueKind, Is.EqualTo(JsonValueKind.Null));
             Assert.That(answer.RootElement.GetProperty("rejection").ValueKind, Is.EqualTo(JsonValueKind.Null));
             Assert.That(stored, Is.Empty);
         });
@@ -294,7 +302,7 @@ public class TradingScheduleControllerTests
     public async Task A_sync_asked_for_days_from_today_reads_from_now_to_the_end_of_the_last_day()
     {
         await ListShareAsync();
-        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue));
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, TradingDays(Today, count: 4)));
 
         HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync?from=2026-11-30&to=2026-12-03", content: null);
 
@@ -366,7 +374,7 @@ public class TradingScheduleControllerTests
     public async Task A_sync_without_a_period_reads_from_now_as_many_days_ahead_as_the_background()
     {
         await ListShareAsync();
-        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue));
+        _app.TInvest.Respond("TradingSchedules", TInvestAnswers.TradingSchedule(Venue, TradingDays(Today, count: 8)));
 
         HttpResponseMessage sync = await _client.PostAsync("api/trading-schedule/tinvest/sync", content: null);
 
