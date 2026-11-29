@@ -23,16 +23,16 @@ T-Invest токеном сервиса; её результаты записыв
 
 ## 2. День торгов и чтение у T-Invest
 
-- [ ] 2.1 Область `TradingSchedule` в домене: `TInvestMainSession` (начало, конец, конец аукциона; порядок моментов
+- [x] 2.1 Область `TradingSchedule` в домене: `TInvestMainSession` (начало, конец, конец аукциона; порядок моментов
   проверяет конструктор) и `TInvestTradingDay` (дата, основная сессия или её отсутствие), генераторы в `Tests.Shared`
   (решение 2). Проверить юнит-тестами: сессия с концом не позже начала и с концом аукциона раньше конца торгов не
   создаётся.
-- [ ] 2.2 Порт `ITInvestTradingScheduleClient` (площадка и период — параметры) и адаптер `TInvestTradingScheduleClient`
+- [x] 2.2 Порт `ITInvestTradingScheduleClient` (площадка и период — параметры) и адаптер `TInvestTradingScheduleClient`
   (решения 1, 4): вызов `TradingSchedules`, разбор дней по типам интервалов точным равенством, лог площадки и типов
   каждого дня; `TInvestAnswers.TradingSchedule(...)`. Проверить интеграционными тестами на `StubGrpcInvoker` все четыре
   сценария требования «Основная сессия дня» (в том числе день с одним `dealer_regular_trading_session_main`) и то, что в
   запросе стоят площадка и период, как они переданы.
-- [ ] 2.3 Исходы вызова (таблица решения 4): `ExchangeRefusedException` (код из `Status.Detail`, текст из трейлера, если
+- [x] 2.3 Исходы вызова (таблица решения 4): `ExchangeRefusedException` (код из `Status.Detail`, текст из трейлера, если
   есть), `ExchangeTokenRejectedException`, `ExchangeAnswerUnusableException` в `Application/Exceptions`; перевод
   `INVALID_ARGUMENT`, `UNAUTHENTICATED` / `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE` / `DEADLINE_EXCEEDED` /
   `INTERNAL` / `ABORTED`; без токена — `NotSupportedException` без вызова. Проверить тестами клиента каждый код, отказ с

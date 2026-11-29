@@ -84,8 +84,11 @@ internal sealed class TInvestRequestGate(IOptionsMonitor<TInvestApiSettings> set
         }
     }
 
-    // The server names the seconds to the reset of the window in a trailer; without it the window is waited out.
-    private static TimeSpan ResetOf(RpcException exception)
+    /// <summary>
+    ///     How long the requests wait after T-Invest limited them: the server names the seconds to the reset of the window in a trailer;
+    ///     without it the window is waited out.
+    /// </summary>
+    internal static TimeSpan ResetOf(RpcException exception)
     {
         return int.TryParse(exception.Trailers.GetValue("x-ratelimit-reset"), out int seconds) && seconds > 0
             ? TimeSpan.FromSeconds(seconds)

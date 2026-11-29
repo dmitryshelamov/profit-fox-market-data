@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Instruments;
+using ProfitFox.MarketData.Application.Ports.TradingSchedule;
 
 using Tinkoff.InvestApi.V1;
 
@@ -19,7 +20,7 @@ internal static class TInvestRegistrar
 {
     /// <summary>
     ///     One gRPC channel to T-Invest for the process, opened on the first call and trusting the server by
-    ///     <see cref="TInvestCertificates" />, and the clients of its instruments, market data and candle stream over it, the unary calls
+    ///     <see cref="TInvestCertificates" />, and the clients of its instruments, market data, trading schedule and candle stream over it, the unary calls
     ///     counted in the metrics; a TInvestApi section broken after the start keeps its last valid settings. A test host replaces the
     ///     clients to answer the calls itself.
     /// </summary>
@@ -54,6 +55,7 @@ internal static class TInvestRegistrar
         services.AddSingleton(provider => new InstrumentsService.InstrumentsServiceClient(provider.GetRequiredService<CallInvoker>()));
         services.AddSingleton(provider => new MarketDataService.MarketDataServiceClient(provider.GetRequiredService<CallInvoker>()));
         services.AddScoped<ITInvestSharesClient, TInvestSharesClient>();
+        services.AddScoped<ITInvestTradingScheduleClient, TInvestTradingScheduleClient>();
         services.AddSingleton<TInvestRequestGate>();
         services.AddScoped<IExchangeCandlesClient, TInvestCandlesClient>();
         services.AddSingleton(provider => new MarketDataStreamService.MarketDataStreamServiceClient(provider.GetRequiredService<GrpcChannel>()));

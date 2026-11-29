@@ -114,6 +114,33 @@ internal static class TInvestAnswers
         return new ShareResponse { Instrument = share };
     }
 
+    public static TradingSchedulesResponse TradingSchedule(string exchange, params TradingDay[] days)
+    {
+        return new TradingSchedulesResponse { Exchanges = { new TradingSchedule { Exchange = exchange, Days = { days } } } };
+    }
+
+    /// <summary>
+    ///     A day of a trading schedule, named by its date at midnight UTC, with its intervals.
+    /// </summary>
+    public static TradingDay TradingDay(DateOnly date, bool trading, params TradingInterval[] intervals)
+    {
+        return new TradingDay
+        {
+            Date = Timestamp.FromDateTimeOffset(new DateTimeOffset(date, TimeOnly.MinValue, TimeSpan.Zero)),
+            IsTradingDay = trading,
+            Intervals = { intervals }
+        };
+    }
+
+    public static TradingInterval Interval(string type, DateTimeOffset start, DateTimeOffset end)
+    {
+        return new TradingInterval
+        {
+            Type = type,
+            Interval = new TradingInterval.Types.TimeInterval { StartTs = Timestamp.FromDateTimeOffset(start), EndTs = Timestamp.FromDateTimeOffset(end) }
+        };
+    }
+
     private static Quotation Quotation(decimal value)
     {
         var units = decimal.Truncate(value);
