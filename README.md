@@ -242,5 +242,20 @@ curl -s -X POST 'http://localhost:5236/api/trading-schedule/tinvest/sync?dryRun=
 | `502` | T-Invest does not accept the token, or its answer cannot be the schedule (nothing is saved): it tells no day of the venue, misses a day of the period (by the dates of Moscow; the last one need not be told when the period ends inside it), names no main session on any weekday of a period with five weekdays or more, holds a broken day (no date, a session without bounds or of no length, a closing auction that ends before the trading, a session on another day of Moscow, a day named twice), or T-Invest failed in a way a retry does not mend (`UNIMPLEMENTED`, `DATA_LOSS`) |
 | `503` | T-Invest is unavailable, failed for now (`UNKNOWN`, `CANCELLED` by the server among them) or holds the requests (`Retry-After`) |
 
+`GET api/trading-schedule/tinvest/calendar-check?instrumentId=&from=&to=` checks the calendar of the settings against the stored minute
+candles of an instrument (a liquid share, such as `SBER`) on the past days of the period it knows, at most 366: `sessionWithoutCandles`
+are the days it gives a main session and no candle opens in the continuous trading, `candlesWithoutSession` the days it gives none and
+candles open in the hours of its period (with their number; a weekend session of MOEX shows here and is not a main session), `notCovered`
+the days storage does not hold all the minutes of. It only reads storage and loads nothing; an instrument the catalog does not have is a
+`404`.
+
+```bash
+curl -s 'http://localhost:5236/api/trading-schedule/tinvest/calendar-check?instrumentId=e6123145-9665-43e0-8413-cd61b8aa9b13&from=2026-01-01&to=2026-11-27'
+```
+
+```json
+{ "sessionWithoutCandles": ["2026-02-23"], "candlesWithoutSession": [{ "date": "2026-01-07", "candles": 530 }], "notCovered": [] }
+```
+
 Every read logs the venue and the types of the intervals of each day, and the background read how many listed shares are on the venue
 and on others.

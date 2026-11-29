@@ -60,9 +60,7 @@ public sealed record TInvestTradingCalendar
     /// </summary>
     public TInvestTradingDay? DayOf(DateOnly date)
     {
-        TInvestCalendarPeriod? period = Periods.LastOrDefault(period => period.From <= date);
-
-        if (period is null)
+        if (HoursOf(date) is not { } hours)
         {
             return null;
         }
@@ -74,7 +72,18 @@ public sealed record TInvestTradingCalendar
             return new TInvestTradingDay(date, MainSession: null);
         }
 
-        return new TInvestTradingDay(date, new TInvestMainSession(Utc(date, period.MainStart), Utc(date, period.MainEnd), Utc(date, period.ClosingAuctionEnd)));
+        return new TInvestTradingDay(date, hours);
+    }
+
+    /// <summary>
+    ///     The hours of the main session of the period the date falls in, in UTC, whether the day trades or not; null when the date is before
+    ///     the first period. A check of the calendar looks for the candles of a day without a session in these hours.
+    /// </summary>
+    public TInvestMainSession? HoursOf(DateOnly date)
+    {
+        TInvestCalendarPeriod? period = Periods.LastOrDefault(period => period.From <= date);
+
+        return period is null ? null : new TInvestMainSession(Utc(date, period.MainStart), Utc(date, period.MainEnd), Utc(date, period.ClosingAuctionEnd));
     }
 
     private static DateTimeOffset Utc(DateOnly date, TimeOnly time)

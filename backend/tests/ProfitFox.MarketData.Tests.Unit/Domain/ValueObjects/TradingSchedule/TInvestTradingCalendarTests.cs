@@ -113,4 +113,18 @@ public class TInvestTradingCalendarTests
             TInvestTradingCalendar.DateOf(new DateTimeOffset(year: 2026, month: 11, day: 30, hour: 21, minute: 30, second: 0, TimeSpan.Zero)),
             Is.EqualTo(new DateOnly(year: 2026, month: 12, day: 1)));
     }
+
+    [Test]
+    public void The_hours_of_a_holiday_are_those_of_its_period_and_none_before_the_first()
+    {
+        var holiday = new DateOnly(year: 2026, month: 1, day: 1);
+
+        TInvestMainSession? hours = Calendar.HoursOf(holiday);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hours, Is.EqualTo(new TInvestMainSession(Utc(holiday, hour: 7, minute: 0), Utc(holiday, hour: 15, minute: 40), Utc(holiday, hour: 15, minute: 50))));
+            Assert.That(Calendar.HoursOf(new DateOnly(year: 2025, month: 10, day: 31)), Is.Null);
+        });
+    }
 }

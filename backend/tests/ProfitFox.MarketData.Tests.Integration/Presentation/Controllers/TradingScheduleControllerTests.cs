@@ -8,7 +8,10 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
+using ProfitFox.MarketData.Domain.Entities.Candles;
+using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.Repositories;
+using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 using ProfitFox.MarketData.Domain.ValueObjects.TradingSchedule;
 using ProfitFox.MarketData.Presentation;
 using ProfitFox.MarketData.Tests.Integration.Grpc;
@@ -135,6 +138,16 @@ public class TradingScheduleControllerTests
         return (TradingSchedulesRequest)call.Request;
     }
 
+    [TestCase("from=2026-12-02&to=2026-12-01")]
+    [TestCase("from=2025-01-01&to=2026-11-30")]
+    [TestCase("to=2026-11-30")]
+    public async Task A_check_of_the_calendar_without_a_period_of_up_to_366_days_is_a_bad_request(string query)
+    {
+        HttpResponseMessage check = await _client.GetAsync($"api/trading-schedule/tinvest/calendar-check?instrumentId={Guid.NewGuid()}&{query}");
+
+        Assert.That(check.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+    }
+
     [TestCase("from=2026-11-30")]
     [TestCase("to=2026-11-30")]
     [TestCase("from=2026-12-02&to=2026-12-01")]
@@ -173,6 +186,35 @@ public class TradingScheduleControllerTests
         {
             Assert.That(sync.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
             Assert.That(_app.TInvest.Calls.Where(call => call.Method == "TradingSchedules"), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_check_of_the_calendar_for_an_instrument_the_catalog_does_not_have_is_not_found()
+    {
+        HttpResponseMessage check = await _client.GetAsync($"api/trading-schedule/tinvest/calendar-check?instrumentId={Guid.NewGuid()}&from=2026-11-23&to=2026-11-27");
+
+        Assert.That(check.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task A_check_of_the_calendar_lists_the_days_it_disagrees_with_the_stored_candles_on()
+    {
+        // Friday 2026-11-27 is covered without a candle: the calendar gives it a main session.
+        await ListShareAsync();
+        await using ServiceProvider services = IntegrationEnvironment.Services();
+        Guid shareId = (await services.GetRequiredService<IInstrumentRepository>().GetByExchangeAsync(Exchange.TInvest, CancellationToken.None)).Single().Id;
+        var series = CandleSeries.Create(shareId);
+        series.Cover(new MinuteRange(At(new DateOnly(year: 2026, month: 11, day: 27), hour: 0, minute: 0), At(new DateOnly(year: 2026, month: 11, day: 28), hour: 0, minute: 0)), []);
+        await services.GetRequiredService<ICandleSeriesRepository>().SaveAsync(series, CancellationToken.None);
+
+        using var check = JsonDocument.Parse(await _client.GetStringAsync($"api/trading-schedule/tinvest/calendar-check?instrumentId={shareId}&from=2026-11-27&to=2026-11-27"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(check.RootElement.GetProperty("sessionWithoutCandles").EnumerateArray().Select(day => day.GetString()), Is.EqualTo(new[] { "2026-11-27" }));
+            Assert.That(check.RootElement.GetProperty("candlesWithoutSession").GetArrayLength(), Is.Zero);
+            Assert.That(check.RootElement.GetProperty("notCovered").GetArrayLength(), Is.Zero);
         });
     }
 

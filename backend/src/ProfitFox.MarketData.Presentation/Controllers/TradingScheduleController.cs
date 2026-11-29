@@ -45,6 +45,40 @@ public sealed class TradingScheduleController(ISender sender, IOptionsMonitor<Tr
     }
 
     /// <summary>
+    ///     Checks the calendar of the settings against the stored minute candles of the instrument on the past days from
+    ///     <paramref name="from" /> to <paramref name="to" /> it knows: the days it gives a main session without a candle in the continuous
+    ///     trading, the days it gives none with candles in the hours of its period, and the days storage does not cover. It only reads; a
+    ///     period that ends before it starts or is longer than 366 days is a 400, an instrument the catalog does not have a 404.
+    /// </summary>
+    [HttpGet("tinvest/calendar-check")]
+    [ProducesResponseType<TradingCalendarCheckInternal>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> CheckTInvestCalendar(
+        [FromQuery] [BindRequired] Guid instrumentId,
+        [FromQuery] [BindRequired] DateOnly from,
+        [FromQuery] [BindRequired] DateOnly to,
+        CancellationToken cancellationToken)
+    {
+        TradingSchedulePeriod period;
+
+        try
+        {
+            period = new TradingSchedulePeriod(from, to);
+        }
+        catch (ArgumentException exception)
+        {
+            return Problem(exception.Message, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        TradingCalendarCheckInternal check = await sender.Send(
+            new CheckTInvestTradingCalendarQuery(instrumentId, period, settings.CurrentValue.TInvest.Calendar.ToDomain(), time.GetUtcNow()),
+            cancellationToken);
+
+        return Ok(check);
+    }
+
+    /// <summary>
     ///     Reads the trading schedule from T-Invest now and saves its days: without a period, as the background does, from now on for
     ///     <c>TradingSchedule:TInvest:DaysAhead</c> days; with <paramref name="from" /> and <paramref name="to" />, those days, from now on when
     ///     the period starts today. With <paramref name="dryRun" /> it saves nothing and answers 200 with what T-Invest told: the venue, the
