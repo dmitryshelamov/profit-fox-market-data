@@ -283,6 +283,42 @@ public class TradingScheduleControllerTests
         });
     }
 
+    // The calendar the service ships with: MOEX starts the main session at 09:00 in Moscow since 2026-09-14, an hour earlier than before.
+    [Test]
+    public async Task A_past_day_of_the_shipped_calendar_starts_at_nine_in_moscow_since_14_september_2026()
+    {
+        JsonElement[] days = await DaysAsync("2026-09-11", "2026-09-14");
+
+        JsonElement friday = days.Single(day => day.GetProperty("date").GetString() == "2026-09-11");
+        JsonElement monday = days.Single(day => day.GetProperty("date").GetString() == "2026-09-14");
+        Assert.Multiple(() =>
+        {
+            Assert.That(friday.GetProperty("source").GetString(), Is.EqualTo("calendar"));
+            Assert.That(friday.GetProperty("mainSession").GetProperty("start").GetString(), Is.EqualTo("2026-09-11T07:00:00+00:00"));
+            Assert.That(monday.GetProperty("source").GetString(), Is.EqualTo("calendar"));
+            Assert.That(monday.GetProperty("mainSession").GetProperty("start").GetString(), Is.EqualTo("2026-09-14T06:00:00+00:00"));
+            Assert.That(monday.GetProperty("mainSession").GetProperty("end").GetString(), Is.EqualTo("2026-09-14T15:55:00+00:00"));
+            Assert.That(monday.GetProperty("mainSession").GetProperty("closingAuctionEnd").GetString(), Is.EqualTo("2026-09-14T16:00:00+00:00"));
+        });
+    }
+
+    // The calendar the service ships with: on these holidays of 2026 MOEX traded shares only as on a weekend (from 09:50 in Moscow, no
+    // morning session), which is not a main session.
+    [TestCase("2026-02-23")]
+    [TestCase("2026-05-01")]
+    [TestCase("2026-06-12")]
+    [TestCase("2026-11-04")]
+    public async Task A_holiday_of_the_shipped_calendar_traded_as_a_weekend_has_no_main_session(string holiday)
+    {
+        JsonElement day = (await DaysAsync(holiday, holiday)).Single();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(day.GetProperty("source").GetString(), Is.EqualTo("calendar"));
+            Assert.That(day.GetProperty("mainSession").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
+    }
+
     [Test]
     public async Task A_day_T_Invest_told_with_a_main_session_is_shown_with_its_bounds_in_utc()
     {
