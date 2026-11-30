@@ -10,7 +10,8 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.TInvest.Converters;
 ///     continuous trading of the main session is <c>regular_trading_session_main</c>, its closing auction <c>closing_auction_main</c>.
 ///     A day without the first has no main session, whatever else it holds: a match by a part of the type would take
 ///     <c>dealer_regular_trading_session_main</c>, the hours of the dealer, for a session. <c>start_time</c> and <c>end_time</c> of the day
-///     are not read: on a venue with morning and evening sessions they may span the whole day.
+///     are not read: on a venue with morning and evening sessions they may span the whole day. The bounds of an interval are taken up to
+///     the whole minute.
 /// </summary>
 internal static class TInvestTradingDayConverter
 {
@@ -77,6 +78,16 @@ internal static class TInvestTradingDayConverter
             throw new ExchangeAnswerUnusableException($"T-Invest named the interval {interval.Type} of {date:O} without its bounds.");
         }
 
-        return (start.ToDateTimeOffset(), end.ToDateTimeOffset());
+        return (UpToMinute(start.ToDateTimeOffset()), UpToMinute(end.ToDateTimeOffset()));
+    }
+
+    // T-Invest ends an interval by its last second (15:54:59) or within its last minute (15:59:30), not by the minute after; the
+    // consumers take a session by whole minutes, as the calendar of the settings gives it. A bound within a minute is that of the
+    // minute after; a bound on a minute stays.
+    private static DateTimeOffset UpToMinute(DateTimeOffset moment)
+    {
+        long within = moment.Ticks % TimeSpan.TicksPerMinute;
+
+        return within == 0 ? moment : moment.AddTicks(TimeSpan.TicksPerMinute - within);
     }
 }
