@@ -186,6 +186,28 @@ public class TInvestTradingScheduleClientTests
         Assert.That(schedule.Days, Is.EqualTo(new[] { new TInvestTradingDay(sunday, MainSession: null) }));
     }
 
+    // What T-Invest told on the bench on 2026-11-30: it ends an interval by its last second or half a minute, not by the minute after.
+    // The consumer takes a session only with bounds on whole minutes, as the days of the calendar have them.
+    [Test]
+    public async Task The_bounds_T_Invest_names_within_a_minute_are_taken_up_to_the_whole_minute()
+    {
+        _api.Respond(
+            "TradingSchedules",
+            TInvestAnswers.TradingSchedule(
+                Venue,
+                TInvestAnswers.TradingDay(
+                    Monday,
+                    trading: true,
+                    TInvestAnswers.Interval("regular_trading_session_main", At(Monday, hour: 6, minute: 0), At(Monday, hour: 15, minute: 54).AddSeconds(59)),
+                    TInvestAnswers.Interval("closing_auction_main", At(Monday, hour: 15, minute: 55), At(Monday, hour: 15, minute: 59).AddSeconds(30)))));
+
+        TInvestTradingSchedule schedule = await ReadAsync();
+
+        Assert.That(
+            schedule.Days.Single().MainSession,
+            Is.EqualTo(new TInvestMainSession(At(Monday, hour: 6, minute: 0), At(Monday, hour: 15, minute: 55), At(Monday, hour: 16, minute: 0))));
+    }
+
     [Test]
     public async Task A_day_without_a_closing_auction_ends_its_auction_with_the_trading()
     {
