@@ -27,7 +27,7 @@ public class SaveClosedCandlesCommandHandlerTests
 
         // Storage gives the new candles back as it holds them: with the buy volume a minute already had when its candle knows none.
         _series.SaveAsync(Arg.Do<IReadOnlyCollection<CandleSeries>>(series => _saved = series), Arg.Any<CancellationToken>())
-            .Returns(call => call.Arg<IReadOnlyCollection<CandleSeries>>()
+            .Returns(call => call.Arg<IReadOnlyCollection<CandleSeries>>()!
                 .SelectMany(series => series.NewCandles.Select(candle => (series.InstrumentId, Candle: AsStored(series.InstrumentId, candle))))
                 .ToLookup(candle => candle.InstrumentId, candle => candle.Candle));
 

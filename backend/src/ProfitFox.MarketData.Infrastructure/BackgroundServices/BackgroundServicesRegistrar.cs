@@ -8,6 +8,7 @@ using ProfitFox.MarketData.Application.Contracts.LongShortRatio;
 using ProfitFox.MarketData.Application.Contracts.OpenInterest;
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Feeds;
+using ProfitFox.MarketData.Infrastructure.Exchanges;
 using ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 
 namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
@@ -17,7 +18,7 @@ internal static class BackgroundServicesRegistrar
     /// <summary>
     ///     The background sync of the catalog, the background loading of candles, the stream of closed candles, the filling of buy
     ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations and the
-    ///     loading of the long/short ratio with their settings, and the instruments whose whole history they load;
+    ///     loading of the long/short ratio and the read of the trading schedule with their settings, and the instruments whose whole history they load;
     ///     an app with a broken section stops at start rather than never working.
     /// </summary>
     public static void Configure(IConfiguration configuration, IServiceCollection services)
@@ -119,5 +120,35 @@ internal static class BackgroundServicesRegistrar
             .Validate(sync => sync.Parallelism > 0, "LongShortRatioSync:Parallelism must be above zero.")
             .ValidateOnStart();
         services.AddHostedService<LongShortRatioSyncBackgroundService>();
+
+        // The requests read the section too, so one broken after the start keeps its last valid settings for them as well.
+        services.AddOptions<TradingScheduleSettings>()
+            .Bind(configuration.GetSection(TradingScheduleSettings.Section))
+            .Validate(schedule => schedule.IntervalMinutes > 0, "TradingSchedule:IntervalMinutes must be above zero.")
+            .Validate(schedule => schedule.TInvest.DaysAhead > 0, "TradingSchedule:TInvest:DaysAhead must be above zero.")
+            .Validate(
+                schedule => IsValid(schedule.TInvest.Calendar),
+                "TradingSchedule:TInvest:Calendar must list its periods by ascending dates, each with a main session that ends after it starts and a "
+                + "closing auction that does not end before it.")
+            .Validate<IOptionsMonitor<TInvestApiSettings>>(
+                (schedule, tinvest) => !schedule.TInvest.Enabled || tinvest.CurrentValue.HasToken,
+                "TradingSchedule:TInvest needs TInvestApi:Token while it is enabled.")
+            .ValidateOnStart();
+        LastValidOptionsMonitor<TradingScheduleSettings>.Register(services);
+        services.AddHostedService<TradingScheduleSyncBackgroundService>();
+    }
+
+    private static bool IsValid(TInvestTradingCalendarSettings calendar)
+    {
+        try
+        {
+            calendar.ToDomain();
+
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }

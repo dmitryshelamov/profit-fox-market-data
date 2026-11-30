@@ -6,7 +6,7 @@ namespace ProfitFox.MarketData.Tests.Integration.Grpc;
 
 /// <summary>
 ///     Answers of the Invest API of T-Invest, for <see cref="StubGrpcInvoker" />: by default a share of TQBR in roubles that trades through
-///     the API, with a lot of 10 and a price step of a kopeck.
+///     the API, with a lot of 10 and a price step of a kopeck, no name, no venue and short selling not allowed.
 /// </summary>
 internal static class TInvestAnswers
 {
@@ -24,12 +24,18 @@ internal static class TInvestAnswers
         decimal priceStep = 0.01m,
         string classCode = "TQBR",
         string currency = "rub",
-        bool apiTrade = true)
+        bool apiTrade = true,
+        string name = "",
+        bool shortEnabled = false,
+        string exchange = "")
     {
         return new Share
         {
             Ticker = ticker,
             Uid = uid,
+            Name = name,
+            ShortEnabledFlag = shortEnabled,
+            Exchange = exchange,
             Lot = lot,
             ClassCode = classCode,
             Currency = currency,
@@ -106,6 +112,37 @@ internal static class TInvestAnswers
         }
 
         return new ShareResponse { Instrument = share };
+    }
+
+    public static TradingSchedulesResponse TradingSchedule(string exchange, params TradingDay[] days)
+    {
+        return new TradingSchedulesResponse { Exchanges = { new TradingSchedule { Exchange = exchange, Days = { days } } } };
+    }
+
+    /// <summary>
+    ///     A day of a trading schedule, named by its date at midnight UTC, with its intervals.
+    /// </summary>
+    public static TradingDay TradingDay(DateOnly date, bool trading, params TradingInterval[] intervals)
+    {
+        return TradingDayNamedAt(new DateTimeOffset(date, TimeOnly.MinValue, TimeSpan.Zero), trading, intervals);
+    }
+
+    /// <summary>
+    ///     A day of a trading schedule named by the moment <paramref name="namedAt" />, such as the midnight of Moscow, 21:00 UTC of the day
+    ///     before, with its intervals.
+    /// </summary>
+    public static TradingDay TradingDayNamedAt(DateTimeOffset namedAt, bool trading, params TradingInterval[] intervals)
+    {
+        return new TradingDay { Date = Timestamp.FromDateTimeOffset(namedAt), IsTradingDay = trading, Intervals = { intervals } };
+    }
+
+    public static TradingInterval Interval(string type, DateTimeOffset start, DateTimeOffset end)
+    {
+        return new TradingInterval
+        {
+            Type = type,
+            Interval = new TradingInterval.Types.TimeInterval { StartTs = Timestamp.FromDateTimeOffset(start), EndTs = Timestamp.FromDateTimeOffset(end) }
+        };
     }
 
     private static Quotation Quotation(decimal value)

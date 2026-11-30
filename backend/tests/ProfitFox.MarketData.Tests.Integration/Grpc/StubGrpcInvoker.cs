@@ -47,6 +47,17 @@ internal sealed class StubGrpcInvoker : CallInvoker
         return this;
     }
 
+    /// <summary>
+    ///     Fails <paramref name="method" /> with <paramref name="status" />, the <paramref name="detail" /> of the status and the
+    ///     <paramref name="trailers" />, as T-Invest refuses a request: the code of its error in the detail, its text in a trailer.
+    /// </summary>
+    public StubGrpcInvoker Fail(string method, StatusCode status, string detail, Metadata trailers)
+    {
+        _answers[method] = () => throw new RpcException(new Status(status, detail), trailers);
+
+        return this;
+    }
+
     public override AsyncUnaryCall<TResponse> AsyncUnaryCall<TRequest, TResponse>(Method<TRequest, TResponse> method, string? host, CallOptions options, TRequest request)
     {
         Calls.Add(new StubGrpcCall(method.Name, request, options.Headers ?? []));

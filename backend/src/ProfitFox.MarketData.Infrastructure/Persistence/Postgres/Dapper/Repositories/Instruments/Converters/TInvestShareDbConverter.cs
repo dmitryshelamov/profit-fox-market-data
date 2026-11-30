@@ -17,12 +17,15 @@ internal static class TInvestShareDbConverter
             Ticker = share.Ticker,
             TickSize = share.Rules.TickSize,
             QuantityStep = share.Rules.QuantityStep,
-            MinQuantity = share.Rules.MinQuantity
+            MinQuantity = share.Rules.MinQuantity,
+            Name = share.Name,
+            ShortEnabled = share.ShortEnabled,
+            Venue = share.Venue
         };
     }
 
     internal static TInvestListedShare ToDomain(TInvestShareDb row)
     {
-        return new TInvestListedShare(row.Uid, row.Ticker, new InstrumentRules(row.TickSize, row.QuantityStep, row.MinQuantity));
+        return new TInvestListedShare(row.Uid, row.Ticker, new InstrumentRules(row.TickSize, row.QuantityStep, row.MinQuantity), row.Name, row.ShortEnabled, row.Venue);
     }
 }

@@ -49,6 +49,48 @@ public class InstrumentsControllerTests
     }
 
     [Test]
+    public async Task A_listing_of_Bybit_has_no_name_and_no_short_flag()
+    {
+        _app.Bybit.RespondJson(BybitAnswers.List("linear", items: BybitAnswers.LinearContract("BTCUSDT", "BTC")));
+        await _client.PostAsync("api/instruments/bybit/sync?category=Linear", content: null);
+
+        using var bybit = JsonDocument.Parse(await _client.GetStringAsync("api/instruments/bybit"));
+
+        JsonElement listing = bybit.RootElement.EnumerateArray().Single().GetProperty("listing");
+        Assert.Multiple(() =>
+        {
+            Assert.That(listing.TryGetProperty("name", out _), Is.False);
+            Assert.That(listing.TryGetProperty("shortEnabled", out _), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task A_share_of_tinvest_is_shown_with_its_name_and_short_flag_and_without_its_venue()
+    {
+        _app.TInvest.Respond(
+            "Shares",
+            TInvestAnswers.Shares(
+                TInvestAnswers.Share("SBER", SberUid, lot: 10, priceStep: 0.01m, name: "Сбер Банк", shortEnabled: true, exchange: "moex_mrng_evng_e_wknd_dlr")));
+        await _client.PostAsync("api/instruments/tinvest/sync", content: null);
+
+        using var tinvest = JsonDocument.Parse(await _client.GetStringAsync("api/instruments/tinvest"));
+
+        JsonElement listing = tinvest.RootElement.EnumerateArray().Single().GetProperty("listing");
+        Assert.Multiple(() =>
+        {
+            Assert.That(listing.GetProperty("exchange").GetString(), Is.EqualTo("tinvest"));
+            Assert.That(listing.GetProperty("uid").GetString(), Is.EqualTo(SberUid));
+            Assert.That(listing.GetProperty("ticker").GetString(), Is.EqualTo("SBER"));
+            Assert.That(listing.GetProperty("name").GetString(), Is.EqualTo("Сбер Банк"));
+            Assert.That(listing.GetProperty("rules").GetProperty("tickSize").GetDecimal(), Is.EqualTo(0.01m));
+            Assert.That(listing.GetProperty("rules").GetProperty("quantityStep").GetDecimal(), Is.EqualTo(10m));
+            Assert.That(listing.GetProperty("rules").GetProperty("minQuantity").GetDecimal(), Is.EqualTo(10m));
+            Assert.That(listing.GetProperty("shortEnabled").GetBoolean(), Is.True);
+            Assert.That(listing.EnumerateObject().Select(property => property.Name), Does.Not.Contain("venue"));
+        });
+    }
+
+    [Test]
     public async Task A_sync_of_tinvest_without_a_token_is_a_bad_request()
     {
         await using var app = new MarketDataTestApplication(tinvestToken: "");
