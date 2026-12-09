@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 using ProfitFox.MarketData.Application.Contracts.Liquidations;
 using ProfitFox.MarketData.Application.Queries;
+using ProfitFox.MarketData.Application.Queries.Candles;
 using ProfitFox.MarketData.Application.Queries.Liquidations;
 
 namespace ProfitFox.MarketData.Presentation.Controllers;
@@ -20,7 +21,10 @@ public sealed class LiquidationsController(ISender sender) : ControllerBase
     ///     <c>isValid</c> false was not heard in full: its sums tell only what was heard, down to nothing. The minute that goes on is
     ///     told with what is stored of it so far. Nothing is loaded from the exchange, which keeps no history of liquidations: an
     ///     instrument without liquidations, or with none heard in the window, gives no minutes. An instrument the catalog does not have
-    ///     is a 404.
+    ///     is a 404. With <paramref name="interval" /> (5m, 15m, 1h, 4h or 1d, in UTC; <c>from</c> and <c>to</c> start intervals of it) an
+    ///     element of <c>minutes</c> is an interval that starts at <c>time</c>: the sums of its stored minutes, and <c>isValid</c> false
+    ///     when one of them was not heard in full. An interval without stored minutes is not told; the interval that goes on is told with
+    ///     what is stored of it so far, and at most 1000 intervals come an answer. Any other interval, an empty one too, is a 400.
     /// </summary>
     [HttpGet]
     [ProducesResponseType<LiquidationMinutesInternal>(StatusCodes.Status200OK)]
@@ -30,13 +34,19 @@ public sealed class LiquidationsController(ISender sender) : ControllerBase
         Guid instrumentId,
         [FromQuery] [BindRequired] DateTimeOffset from,
         [FromQuery] [BindRequired] DateTimeOffset to,
+        [FromQuery] string? interval,
         CancellationToken cancellationToken)
     {
+        if (!PointIntervals.TryRead(Request, interval, out CandleInterval? pointInterval))
+        {
+            return Problem(PointIntervals.Unknown, statusCode: StatusCodes.Status400BadRequest);
+        }
+
         PointWindow window;
 
         try
         {
-            window = new PointWindow(from, to);
+            window = new PointWindow(from, to, pointInterval);
         }
         catch (ArgumentException exception)
         {
