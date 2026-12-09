@@ -157,4 +157,77 @@ public class FundingRatesControllerTests
             Assert.That(_app.Bybit.Requests, Is.Empty);
         });
     }
+
+    [TestCase("1w")]
+    [TestCase("")]
+    [TestCase("1m")]
+    public async Task An_interval_the_API_does_not_gather_into_is_a_bad_request_that_names_the_intervals(string interval)
+    {
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Linear.Id, Hour, Hour.AddHours(2))}&interval={interval}");
+        string body = await response.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(body, Does.Contain("5m, 15m, 1h, 4h, 1d"));
+        });
+    }
+
+    [Test]
+    public async Task A_window_of_an_interval_that_starts_inside_an_interval_is_a_bad_request()
+    {
+        // Four hours start at 00, 04, 08 and so on in UTC; 02:00 is inside one.
+        var day = new DateTimeOffset(year: 2026, month: 12, day: 8, hour: 0, minute: 0, second: 0, TimeSpan.Zero);
+
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Linear.Id, day.AddHours(2), day.AddDays(1))}&interval=4h");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+    }
+
+    [Test]
+    public async Task An_instrument_the_catalog_does_not_have_is_not_found_by_the_interval()
+    {
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Guid.NewGuid(), Hour, Hour.AddHours(1))}&interval=1h");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task The_hours_of_the_window_come_as_their_last_points_at_the_start_of_each_hour()
+    {
+        await StoreAsync(
+            new FundingRatePoint(Linear.Id, Hour.AddMinutes(5), rate: 0.0001m),
+            new FundingRatePoint(Linear.Id, Hour.AddMinutes(55), rate: -0.00012m),
+            new FundingRatePoint(Linear.Id, Hour.AddHours(1).AddMinutes(30), rate: 0.00000331m));
+
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Linear.Id, Hour, Hour.AddHours(2))}&interval=1h");
+        string body = await response.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(
+                body,
+                Is.EqualTo(
+                    "{\"points\":[{\"time\":\"2026-11-14T10:00:00+00:00\",\"fundingRate\":-0.00012},"
+                    + "{\"time\":\"2026-11-14T11:00:00+00:00\",\"fundingRate\":0.00000331}],\"continueFrom\":null}"));
+            Assert.That(_app.Bybit.Requests, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task The_answer_without_an_interval_is_the_points_as_before()
+    {
+        await StoreAsync(
+            new FundingRatePoint(Linear.Id, Hour.AddMinutes(5), rate: 0.0001m),
+            new FundingRatePoint(Linear.Id, Hour.AddMinutes(55), rate: -0.00012m));
+
+        string body = await _client.GetStringAsync(Url(Linear.Id, Hour, Hour.AddHours(2)));
+
+        Assert.That(
+            body,
+            Is.EqualTo(
+                "{\"points\":[{\"time\":\"2026-11-14T10:05:00+00:00\",\"fundingRate\":0.0001},"
+                + "{\"time\":\"2026-11-14T10:55:00+00:00\",\"fundingRate\":-0.00012}],\"continueFrom\":null}"));
+    }
 }

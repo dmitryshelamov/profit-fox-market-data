@@ -40,7 +40,7 @@
   `funding-rate-query`. Проверка: новые тесты красные, прежние зелёные.
 - [x] 3.2 SQL интервала в `GetFundingRatesQueries` (`time_bucket`, `last(rate, time)`, `GROUP BY 1 ORDER BY 1 LIMIT`) и выбор
   SQL в `GetFundingRatesQueryHandler` по `Window.Interval`; без интервала — прежний SQL. Проверка: тесты 3.1 зелёные.
-- [ ] 3.3 Интеграционные тесты `FundingRatesControllerTests`: сценарии «Неизвестный интервал» (`interval=1w`), «Пустой интервал
+- [x] 3.3 Интеграционные тесты `FundingRatesControllerTests`: сценарии «Неизвестный интервал» (`interval=1w`), «Пустой интервал
   и минута», «Окно не с начала интервала» (`4h` с `02:00`), `404` с `interval`, ответ `interval=1h` в JSON и ответ без
   `interval`, побайтно равный прежнему. Проверка: новые тесты красные.
 - [ ] 3.4 `FundingRatesController.Get` получает `interval` так же, как в 2.4; разбор значения и текст `400` — один на оба
