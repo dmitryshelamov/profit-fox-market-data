@@ -174,4 +174,91 @@ public class LiquidationsControllerTests
             Assert.That(_app.Bybit.Requests, Is.Empty);
         });
     }
+
+    [TestCase("2h")]
+    [TestCase("")]
+    [TestCase("1m")]
+    [TestCase("1H")]
+    public async Task An_interval_the_API_does_not_gather_into_is_a_bad_request_that_names_the_intervals(string interval)
+    {
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Linear.Id, Hour, Hour.AddHours(2))}&interval={interval}");
+        string body = await response.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(body, Does.Contain("5m, 15m, 1h, 4h, 1d"));
+        });
+    }
+
+    [Test]
+    public async Task A_window_of_an_interval_that_starts_inside_an_interval_is_a_bad_request()
+    {
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Linear.Id, Hour.AddMinutes(30), Hour.AddHours(2))}&interval=1h");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+    }
+
+    [Test]
+    public async Task An_instrument_the_catalog_does_not_have_is_not_found_by_the_interval()
+    {
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Guid.NewGuid(), Hour, Hour.AddHours(1))}&interval=1h");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task The_hours_of_the_window_come_as_rows_of_the_minutes_at_the_start_of_each_hour()
+    {
+        await _liquidations.AddAsync(
+            [
+                new LiquidationMinute(
+                    Linear.Id,
+                    Hour.AddMinutes(5),
+                    new LiquidationSum(volume: 0.5m, turnover: 50000m, count: 2),
+                    new LiquidationSum(volume: 0.2m, turnover: 20500.5m, count: 1)),
+                LiquidationMinuteGenerator.Generate(Linear.Id, Hour.AddMinutes(30))
+            ],
+            CancellationToken.None);
+        await _liquidations.InvalidateAsync([Linear.Id], Hour.AddMinutes(41), Hour.AddMinutes(41), CancellationToken.None);
+
+        HttpResponseMessage response = await _client.GetAsync($"{Url(Linear.Id, Hour, Hour.AddHours(2))}&interval=1h");
+        string body = await response.Content.ReadAsStringAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That(
+                body,
+                Is.EqualTo(
+                    "{\"minutes\":[{\"time\":\"2026-11-14T10:00:00+00:00\",\"longs\":{\"volume\":2.5,\"turnover\":50010,\"count\":3},"
+                    + "\"shorts\":{\"volume\":0.2,\"turnover\":20500.5,\"count\":1},\"isValid\":false}],\"continueFrom\":null}"));
+            Assert.That(_app.Bybit.Requests, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task The_answer_without_an_interval_is_the_minutes_as_before()
+    {
+        await _liquidations.AddAsync(
+            [
+                new LiquidationMinute(
+                    Linear.Id,
+                    Hour.AddMinutes(5),
+                    new LiquidationSum(volume: 0.5m, turnover: 50000m, count: 2),
+                    new LiquidationSum(volume: 0.2m, turnover: 20500.5m, count: 1)),
+                LiquidationMinuteGenerator.Generate(Linear.Id, Hour.AddMinutes(30))
+            ],
+            CancellationToken.None);
+
+        string body = await _client.GetStringAsync(Url(Linear.Id, Hour, Hour.AddHours(2)));
+
+        Assert.That(
+            body,
+            Is.EqualTo(
+                "{\"minutes\":[{\"time\":\"2026-11-14T10:05:00+00:00\",\"longs\":{\"volume\":0.5,\"turnover\":50000,\"count\":2},"
+                + "\"shorts\":{\"volume\":0.2,\"turnover\":20500.5,\"count\":1},\"isValid\":true},"
+                + "{\"time\":\"2026-11-14T10:30:00+00:00\",\"longs\":{\"volume\":2,\"turnover\":10,\"count\":1},"
+                + "\"shorts\":{\"volume\":0,\"turnover\":0,\"count\":0},\"isValid\":true}],\"continueFrom\":null}"));
+    }
 }

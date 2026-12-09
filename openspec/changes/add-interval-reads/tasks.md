@@ -24,7 +24,7 @@
 - [x] 2.2 SQL интервала в `GetLiquidationsQueries` (решение 7: `time_bucket`, суммы, `bool_and(is_valid)`, `GROUP BY 1 ORDER BY 1
   LIMIT`) и выбор SQL в `GetLiquidationsQueryHandler` по `Window.Interval`; без интервала — прежний SQL без изменений.
   Проверка: тесты 2.1 зелёные; `EXPLAIN` запроса `1d` в тесте не нужен, план проверяется в 5.3.
-- [ ] 2.3 Интеграционные тесты `LiquidationsControllerTests`: сценарии требования «Допустимое окно» дельты (`interval=2h` —
+- [x] 2.3 Интеграционные тесты `LiquidationsControllerTests`: сценарии требования «Допустимое окно» дельты (`interval=2h` —
   `400` с текстом, где есть `5m, 15m, 1h, 4h, 1d`; `interval=` и `interval=1m` — `400`; `[10:30, 12:00)` с `1h` — `400`;
   неизвестный инструмент с `1h` — `404`), ответ `interval=1h` в JSON (`time` — начало часа, поля `longs`, `shorts`, `isValid`
   в `minutes`), и ответ без `interval` побайтно равен прежнему на тех же данных. Проверка: новые тесты красные.
