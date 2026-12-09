@@ -15,7 +15,8 @@ using ProfitFox.MarketData.Infrastructure.Persistence.Queries.Handlers.Liquidati
 namespace ProfitFox.MarketData.Infrastructure.Persistence.Queries.Handlers.Liquidations;
 
 /// <summary>
-///     Reads the stored minutes of the window as they are, oldest first, and cuts the answer at <see cref="PointWindow.MaxPoints" />.
+///     Reads the stored minutes of the window as they are, oldest first, or, when the window has an interval, their sums by the
+///     interval with the mark of an interval not heard in full; it cuts the answer at <see cref="PointWindow.MaxPoints" /> rows.
 /// </summary>
 internal sealed class GetLiquidationsQueryHandler(IInstrumentRepository instruments, NpgsqlConnection connection)
     : IRequestHandler<GetLiquidationsQuery, LiquidationMinutesInternal>
@@ -23,12 +24,11 @@ internal sealed class GetLiquidationsQueryHandler(IInstrumentRepository instrume
     /// <exception cref="InstrumentNotFoundException">The catalog has no instrument of the id.</exception>
     public async Task<LiquidationMinutesInternal> Handle(GetLiquidationsQuery request, CancellationToken cancellationToken)
     {
-        // One minute over the limit tells that the window holds more, and is where the rest starts.
-        LiquidationMinuteDb[] rows =
-        [
-            .. await connection.QueryAsync<LiquidationMinuteDb>(
-                GetLiquidationsQueries.Minutes(request.InstrumentId, request.Window, PointWindow.MaxPoints + 1, cancellationToken))
-        ];
+        // One row over the limit tells that the window holds more, and is where the rest starts.
+        CommandDefinition query = request.Window.Interval is { } interval
+            ? GetLiquidationsQueries.Intervals(request.InstrumentId, request.Window, interval, PointWindow.MaxPoints + 1, cancellationToken)
+            : GetLiquidationsQueries.Minutes(request.InstrumentId, request.Window, PointWindow.MaxPoints + 1, cancellationToken);
+        LiquidationMinuteDb[] rows = [.. await connection.QueryAsync<LiquidationMinuteDb>(query)];
 
         // Only an instrument of the catalog has minutes, so the catalog is asked only when none came.
         if (rows.Length == 0 && await instruments.GetAsync(request.InstrumentId, cancellationToken) is null)

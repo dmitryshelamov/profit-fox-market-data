@@ -17,11 +17,11 @@
 
 ## 2. Ликвидации по интервалу
 
-- [ ] 2.1 Интеграционные тесты `GetLiquidationsQueryHandlerTests`: все сценарии требований «Ликвидации суммами интервала»,
+- [x] 2.1 Интеграционные тесты `GetLiquidationsQueryHandlerTests`: все сценарии требований «Ликвидации суммами интервала»,
   «Метка неполного интервала» и «Идущий интервал» и сценарии «В окне 1001 интервал», «Пара spot по интервалу» дельты
   `liquidation-query`; суммы сверяются точно (`numeric`), в том числе оборот с восемью знаками после запятой. Проверка: новые
   тесты красные, прежние зелёные.
-- [ ] 2.2 SQL интервала в `GetLiquidationsQueries` (решение 7: `time_bucket`, суммы, `bool_and(is_valid)`, `GROUP BY 1 ORDER BY 1
+- [x] 2.2 SQL интервала в `GetLiquidationsQueries` (решение 7: `time_bucket`, суммы, `bool_and(is_valid)`, `GROUP BY 1 ORDER BY 1
   LIMIT`) и выбор SQL в `GetLiquidationsQueryHandler` по `Window.Interval`; без интервала — прежний SQL без изменений.
   Проверка: тесты 2.1 зелёные; `EXPLAIN` запроса `1d` в тесте не нужен, план проверяется в 5.3.
 - [ ] 2.3 Интеграционные тесты `LiquidationsControllerTests`: сценарии требования «Допустимое окно» дельты (`interval=2h` —
