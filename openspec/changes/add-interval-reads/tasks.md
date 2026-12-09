@@ -35,10 +35,10 @@
 
 ## 3. Ставка funding по интервалу
 
-- [ ] 3.1 Интеграционные тесты `GetFundingRatesQueryHandlerTests`: все сценарии требований «Ставка funding последней точкой
+- [x] 3.1 Интеграционные тесты `GetFundingRatesQueryHandlerTests`: все сценарии требований «Ставка funding последней точкой
   интервала» и «Идущий интервал ставки» и сценарии «В окне 1001 час», «Срочный фьючерс по интервалу» дельты
   `funding-rate-query`. Проверка: новые тесты красные, прежние зелёные.
-- [ ] 3.2 SQL интервала в `GetFundingRatesQueries` (`time_bucket`, `last(rate, time)`, `GROUP BY 1 ORDER BY 1 LIMIT`) и выбор
+- [x] 3.2 SQL интервала в `GetFundingRatesQueries` (`time_bucket`, `last(rate, time)`, `GROUP BY 1 ORDER BY 1 LIMIT`) и выбор
   SQL в `GetFundingRatesQueryHandler` по `Window.Interval`; без интервала — прежний SQL. Проверка: тесты 3.1 зелёные.
 - [ ] 3.3 Интеграционные тесты `FundingRatesControllerTests`: сценарии «Неизвестный интервал» (`interval=1w`), «Пустой интервал
   и минута», «Окно не с начала интервала» (`4h` с `02:00`), `404` с `interval`, ответ `interval=1h` в JSON и ответ без
