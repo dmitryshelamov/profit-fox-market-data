@@ -9,10 +9,10 @@
 
 ## 1. Объём со сторонами в свече интервала
 
-- [ ] 1.1 Интеграционные тесты `GetCandlesQueryHandlerTests` — все сценарии требования «Объём со сторонами» дельты
+- [x] 1.1 Интеграционные тесты `GetCandlesQueryHandlerTests` — все сценарии требования «Объём со сторонами» дельты
   `candle-query` и сценарий «Одна минута часа без сторон» требования «Объём покупок интервала». Значения сверяются точно, как
   `decimal`, в том числе дробные (`0.25` + `1.5`). Проверка: новые тесты красные, прежние зелёные.
-- [ ] 1.2 `GetCandlesQueries.BucketsSql`: два агрегата решения 6 (`coalesce(sum(volume) FILTER (WHERE buy_volume IS NOT NULL),
+- [x] 1.2 `GetCandlesQueries.BucketsSql`: два агрегата решения 6 (`coalesce(sum(volume) FILTER (WHERE buy_volume IS NOT NULL),
   0)`, `coalesce(sum(buy_volume), 0)`); выражение `buyVolume` не трогается. `CandleBucketDb`, `CandleInternal` и
   `GetCandlesQueryHandler.ToInternal` получают `SidedVolume` и `SidedBuyVolume`. XML-описание `CandleInternal` говорит, что
   они значат, что покрытие — `SidedVolume / Volume`, а продано по известной части `SidedVolume − SidedBuyVolume`.
