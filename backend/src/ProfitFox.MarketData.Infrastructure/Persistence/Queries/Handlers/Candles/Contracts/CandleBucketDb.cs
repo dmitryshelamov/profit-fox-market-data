@@ -20,4 +20,8 @@ internal sealed record CandleBucketDb
     public decimal Turnover { get; init; }
 
     public decimal? BuyVolume { get; init; }
+
+    public decimal SidedVolume { get; init; }
+
+    public decimal SidedBuyVolume { get; init; }
 }
