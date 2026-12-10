@@ -106,11 +106,53 @@ public class CandlesControllerTests
                 Is.EqualTo(
                     new[]
                     {
-                        new CandleInternal(Hour, Open: 5m, High: 8m, Low: 4m, Close: 7m, Volume: 3m, Turnover: 19m, BuyVolume: 1.75m),
-                        new CandleInternal(Hour.AddHours(1), Open: 7m, High: 7m, Low: 7m, Close: 7m, Volume: 3m, Turnover: 21m, BuyVolume: null)
+                        new CandleInternal(
+                            Hour,
+                            Open: 5m,
+                            High: 8m,
+                            Low: 4m,
+                            Close: 7m,
+                            Volume: 3m,
+                            Turnover: 19m,
+                            BuyVolume: 1.75m,
+                            SidedVolume: 3m,
+                            SidedBuyVolume: 1.75m),
+                        new CandleInternal(
+                            Hour.AddHours(1),
+                            Open: 7m,
+                            High: 7m,
+                            Low: 7m,
+                            Close: 7m,
+                            Volume: 3m,
+                            Turnover: 21m,
+                            BuyVolume: null,
+                            SidedVolume: 0m,
+                            SidedBuyVolume: 0m)
                     }));
             Assert.That(candles.Covered, Is.EqualTo(new[] { new MinuteRangeInternal(Hour, Hour.AddHours(2)) }));
             Assert.That(_app.Bybit.Requests, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_candle_tells_the_volume_of_its_minutes_with_sides_and_their_buy_volume()
+    {
+        await StoreAsync(
+            Linear,
+            new MinuteRange(Hour, Hour.AddHours(1)),
+            new Candle(Hour.AddMinutes(29), open: 5m, high: 6m, low: 4m, close: 5m, volume: 6m, turnover: 30m, buyVolume: 2m),
+            new Candle(Hour.AddMinutes(30), open: 5m, high: 6m, low: 4m, close: 5m, volume: 3m, turnover: 15m),
+            new Candle(Hour.AddMinutes(31), open: 5m, high: 6m, low: 4m, close: 5m, volume: 1m, turnover: 5m, buyVolume: 1m));
+
+        string body = await _client.GetStringAsync(Url(Linear.Id, "1h", Hour, Hour.AddHours(1)));
+
+        JsonElement candle = JsonDocument.Parse(body).RootElement.GetProperty("candles").EnumerateArray().Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(candle.GetProperty("volume").GetDecimal(), Is.EqualTo(10m));
+            Assert.That(candle.GetProperty("buyVolume").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(candle.GetProperty("sidedVolume").GetDecimal(), Is.EqualTo(7m));
+            Assert.That(candle.GetProperty("sidedBuyVolume").GetDecimal(), Is.EqualTo(3m));
         });
     }
 
@@ -192,7 +234,21 @@ public class CandlesControllerTests
         {
             Assert.That(
                 candles!.Candles,
-                Is.EqualTo(new[] { new CandleInternal(Hour, Open: 100m, High: 102m, Low: 99m, Close: 101.5m, Volume: 3m, Turnover: 303m, BuyVolume: null) }));
+                Is.EqualTo(
+                    new[]
+                    {
+                        new CandleInternal(
+                            Hour,
+                            Open: 100m,
+                            High: 102m,
+                            Low: 99m,
+                            Close: 101.5m,
+                            Volume: 3m,
+                            Turnover: 303m,
+                            BuyVolume: null,
+                            SidedVolume: 0m,
+                            SidedBuyVolume: 0m)
+                    }));
             Assert.That(candles.Covered, Is.EqualTo(new[] { new MinuteRangeInternal(Hour, Hour.AddHours(1)) }));
             Assert.That(_app.Bybit.Requests, Has.Count.EqualTo(1));
         });

@@ -13,4 +13,6 @@ public sealed record CandleInternal(
     decimal Close,
     decimal Volume,
     decimal Turnover,
-    decimal? BuyVolume);
+    decimal? BuyVolume,
+    decimal SidedVolume,
+    decimal SidedBuyVolume);
