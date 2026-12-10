@@ -18,21 +18,29 @@
   они значат, что покрытие — `SidedVolume / Volume`, а продано по известной части `SidedVolume − SidedBuyVolume`.
   `GetCandleHistoryQueries` не меняется. Проверка: тесты 1.1 зелёные, прежние тесты `GetCandleHistoryQueryHandlerTests`,
   `FeedHistoryTests` и `CandleFeedServiceTests` зелёные без правок.
-- [ ] 1.3 Интеграционный тест `CandlesControllerTests`: ответ `1h` в JSON на минутах сценария «Одна тяжёлая минута часа без
+- [x] 1.3 Интеграционный тест `CandlesControllerTests`: ответ `1h` в JSON на минутах сценария «Одна тяжёлая минута часа без
   сторон» несёт `"buyVolume":null`, `"sidedVolume":7`, `"sidedBuyVolume":3`. Сценарий «Прежние поля той же свечи»: прежние
   тесты `A_stored_window_gives_the_candles_of_the_interval_without_asking_the_exchange` и
   `Minutes_storage_does_not_hold_are_loaded_from_the_exchange_first` получают только новые поля в ожидаемых записях (у часа
   `10:00` первого — `3` и `1.75`, у остальных свечей — `0` и `0`); значения прежних полей, `covered` и утверждения не меняются.
   Параметры записи — без значений по умолчанию. Проверка: новый тест сначала красный, потом зелёный; `/openapi/v1.json` в Development показывает оба
   поля у свечи.
+  - 2026-12-10: прежние тесты `CandlesControllerTests` получили только `SidedVolume` и `SidedBuyVolume` в ожидаемых
+    записях (`3`/`1.75` у часа `10:00`, `0`/`0` у остальных); `/openapi/v1.json` показывает оба поля как обязательные.
 
 ## 2. Проверка изменения целиком
 
-- [ ] 2.1 `dotnet build`, `dotnet test` (юнит и интеграционные), `scripts/verify-format.sh backend/ProfitFox.MarketData.sln` и
+- [x] 2.1 `dotnet build`, `dotnet test` (юнит и интеграционные), `scripts/verify-format.sh backend/ProfitFox.MarketData.sln` и
   проверка XML-описаний хука pre-commit проходят. Проверка: вывод команд без ошибок.
-- [ ] 2.2 Сервис, запущенный локально на одноразовой базе, на вставленных минутах часа (одна из них без buy volume) отдаёт по
+  - 2026-12-10: сборка 0 предупреждений, 0 ошибок; юнит 319/319, интеграционные 747/747; `verify-format.sh` — код 0;
+    однострочных `<summary>` в изменённых файлах нет.
+- [x] 2.2 Сервис, запущенный локально на одноразовой базе, на вставленных минутах часа (одна из них без buy volume) отдаёт по
   `GET api/instruments/{id}/candles?interval=1h&from=&to=` свечу с `buyVolume` `null` и ненулевыми `sidedVolume` и
   `sidedBuyVolume`, равными суммам по известным минутам. Проверка: ответ записан в описание PR.
+  - 2026-12-10: одноразовый `timescale/timescaledb:2.30.2-pg17`, исходящие запросы — на мёртвый прокси, контейнер удалён. Час
+    `13:00` (59 минут по `10` с buy `4` и `13:30` с `300` без buy): `volume` `890`, `buyVolume` `null`, `sidedVolume` `590`,
+    `sidedBuyVolume` `236`; час `14:00`: `600`, `360`, `600`, `360`. PR ещё нет: ответы — в `pr-answer-2.2.md` рабочей копии
+    вне коммитов, перенести в описание PR в 3.1.
 
 ## 3. Выкладка и проверки на проде (по слову владельца)
 
