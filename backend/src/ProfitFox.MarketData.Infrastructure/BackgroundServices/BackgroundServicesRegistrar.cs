@@ -17,9 +17,10 @@ internal static class BackgroundServicesRegistrar
 {
     /// <summary>
     ///     The background sync of the catalog, the background loading of candles, the stream of closed candles, the filling of buy
-    ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations and the
-    ///     loading of the long/short ratio and the read of the trading schedule with their settings, and the instruments whose whole history they load;
-    ///     an app with a broken section stops at start rather than never working.
+    ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations,
+    ///     the collection of order books and the loading of the long/short ratio and the read of the trading schedule with their
+    ///     settings, and the instruments whose whole history they load; an app with a broken section stops at start rather than never
+    ///     working.
     /// </summary>
     public static void Configure(IConfiguration configuration, IServiceCollection services)
     {
@@ -115,6 +116,8 @@ internal static class BackgroundServicesRegistrar
 
         services.AddOptions<OrderBookStreamSettings>()
             .Bind(configuration.GetSection(OrderBookStreamSettings.Section))
+            .Validate(stream => OrderBookStreamSettings.Depths.Contains(stream.Depth), "OrderBookStream:Depth must be 200 or 1000.")
+            .Validate(stream => stream.RefreshSeconds > 0, "OrderBookStream:RefreshSeconds must be above zero.")
             .ValidateOnStart();
         services.AddHostedService<OrderBookStreamBackgroundService>();
 

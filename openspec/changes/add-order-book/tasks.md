@@ -29,18 +29,20 @@
 
 ## 2. Поток книг и книга в памяти
 
-- [ ] 2.1 Проверить, что `SubscribeToOrderbookUpdatesAsync` из CryptoClients.Net 5.9.0 принимает глубину 1000
+- [x] 2.1 Проверить, что `SubscribeToOrderbookUpdatesAsync` из CryptoClients.Net 5.9.0 принимает глубину 1000
   (решение 2). Проверка: интеграционный тест на `FakeBybitSocketServer` видит запрос подписки
   `orderbook.1000.BTCUSDT`; если библиотека отказывает — обновление пакета в этом же PR либо запись в «Открыто после
   применения» и остановка.
-- [ ] 2.2 Построитель сообщений книги в `FakeBybitSocketServer` (снимок и изменение топика `orderbook`). Проверка: тест
+  - 2026-12-11: принимает. Bybit.Net 7.7.0 (из CryptoClients.Net 5.9.0) шлёт `orderbook.1000.BTCUSDT`, тест
+    `The_books_are_subscribed_to_at_the_depth_asked_for(1000)` зелёный; обновлять пакет не нужно.
+- [x] 2.2 Построитель сообщений книги в `FakeBybitSocketServer` (снимок и изменение топика `orderbook`). Проверка: тест
   сервера получает оба сообщения в том виде, в каком их шлёт Bybit (`type`, `ts`, `data.s`, `data.b`, `data.a`, `data.u`,
   `data.seq`, `cts`).
-- [ ] 2.3 Красные тесты: юнит-тесты книги — все сценарии требований «Книга из снимка и изменений» и «Перекрещенная
+- [x] 2.3 Красные тесты: юнит-тесты книги — все сценарии требований «Книга из снимка и изменений» и «Перекрещенная
   книга»; интеграционные тесты `BybitOrderBookStreamClientTests` и `OrderBookStreamBackgroundServiceTests` — все сценарии
   «Подписка на книги», «Собранная книга», «Замер раз в секунду» и «Настройки сбора» (`order-book-collection`). Проверка:
   новые тесты красные, прежние зелёные.
-- [ ] 2.4 Порт `IBybitOrderBookStreamClient` и его клиент на `IBybitSocketClient` (пачки по 10, события `lost` и
+- [x] 2.4 Порт `IBybitOrderBookStreamClient` и его клиент на `IBybitSocketClient` (пачки по 10, события `lost` и
   `restored`), книга в памяти, `OrderBookStreamSettings` с проверкой при старте, `OrderBookStreamBackgroundService`:
   подписка по каталогу, пересборка, переподписка перекрещенной книги, обход раз в секунду с пустым получателем
   замеров. Проверка: тесты 2.3 зелёные.

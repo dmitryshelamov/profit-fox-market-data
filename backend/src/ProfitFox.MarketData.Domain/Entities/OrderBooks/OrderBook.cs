@@ -12,6 +12,16 @@ namespace ProfitFox.MarketData.Domain.Entities.OrderBooks;
 /// </summary>
 public sealed class OrderBook : AggregateRoot
 {
+    private static readonly IComparer<decimal> Descending = Comparer<decimal>.Create((left, right) => right.CompareTo(left));
+
+    // Sorted arrays: a change moves at most a thousand levels, and a sample reads them in order without a tree to walk.
+    private readonly SortedList<decimal, decimal> _bids = new SortedList<decimal, decimal>(Descending);
+
+    private readonly SortedList<decimal, decimal> _asks = new SortedList<decimal, decimal>();
+
+    // The samples in a row that found the book crossed.
+    private int _crossedSamples;
+
     /// <summary>
     ///     The levels a side of the subscription gives at most.
     /// </summary>
@@ -30,12 +40,12 @@ public sealed class OrderBook : AggregateRoot
     /// <summary>
     ///     The buy orders, the best price first.
     /// </summary>
-    public IReadOnlyList<OrderBookLevel> Bids => throw new NotImplementedException();
+    public IReadOnlyList<OrderBookLevel> Bids => Levels(_bids);
 
     /// <summary>
     ///     The sell orders, the best price first.
     /// </summary>
-    public IReadOnlyList<OrderBookLevel> Asks => throw new NotImplementedException();
+    public IReadOnlyList<OrderBookLevel> Asks => Levels(_asks);
 
     private OrderBook(int depth)
     {
@@ -55,7 +65,13 @@ public sealed class OrderBook : AggregateRoot
     /// </summary>
     public void Snapshot(IEnumerable<OrderBookLevel> bids, IEnumerable<OrderBookLevel> asks)
     {
-        throw new NotImplementedException();
+        _bids.Clear();
+        _asks.Clear();
+        Apply(_bids, bids);
+        Apply(_asks, asks);
+        IsCollected = true;
+        IsCrossed = false;
+        _crossedSamples = 0;
     }
 
     /// <summary>
@@ -64,7 +80,13 @@ public sealed class OrderBook : AggregateRoot
     /// </summary>
     public void Update(IEnumerable<OrderBookLevel> bids, IEnumerable<OrderBookLevel> asks)
     {
-        throw new NotImplementedException();
+        if (!IsCollected)
+        {
+            return;
+        }
+
+        Apply(_bids, bids);
+        Apply(_asks, asks);
     }
 
     /// <summary>
@@ -72,7 +94,7 @@ public sealed class OrderBook : AggregateRoot
     /// </summary>
     public void Lose()
     {
-        throw new NotImplementedException();
+        IsCollected = false;
     }
 
     /// <summary>
@@ -81,6 +103,56 @@ public sealed class OrderBook : AggregateRoot
     /// </summary>
     public OrderBookSample? Sample(DateTimeOffset time)
     {
-        throw new NotImplementedException();
+        if (!IsCollected || _bids.Count == 0 || _asks.Count == 0)
+        {
+            return null;
+        }
+
+        decimal bid = _bids.Keys[0];
+        decimal ask = _asks.Keys[0];
+
+        if (bid >= ask)
+        {
+            _crossedSamples++;
+
+            if (_crossedSamples >= 2)
+            {
+                IsCollected = false;
+                IsCrossed = true;
+            }
+
+            return null;
+        }
+
+        _crossedSamples = 0;
+
+        return new OrderBookSample(time, bid, ask);
+    }
+
+    private static void Apply(SortedList<decimal, decimal> side, IEnumerable<OrderBookLevel> levels)
+    {
+        foreach (OrderBookLevel level in levels)
+        {
+            if (level.Size == 0)
+            {
+                side.Remove(level.Price);
+            }
+            else
+            {
+                side[level.Price] = level.Size;
+            }
+        }
+    }
+
+    private static OrderBookLevel[] Levels(SortedList<decimal, decimal> side)
+    {
+        var levels = new OrderBookLevel[side.Count];
+
+        for (var index = 0; index < levels.Length; index++)
+        {
+            levels[index] = new OrderBookLevel(side.Keys[index], side.Values[index]);
+        }
+
+        return levels;
     }
 }
