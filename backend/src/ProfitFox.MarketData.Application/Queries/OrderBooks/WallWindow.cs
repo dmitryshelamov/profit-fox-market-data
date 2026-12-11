@@ -23,6 +23,16 @@ public sealed record WallWindow
     /// <exception cref="ArgumentException">The window does not end after it starts, or a least value is below zero.</exception>
     public WallWindow(DateTimeOffset from, DateTimeOffset to, decimal? minTurnover = null, int? minSeconds = null, WallCursor? after = null)
     {
+        if (to <= from)
+        {
+            throw new ArgumentException("The window must end after it starts.");
+        }
+
+        if (minTurnover < 0 || minSeconds < 0)
+        {
+            throw new ArgumentException("The least value and the least time of a wall must not be below zero.");
+        }
+
         From = from;
         To = to;
         MinTurnover = minTurnover;

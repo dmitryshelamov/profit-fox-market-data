@@ -58,4 +58,53 @@ public sealed class OrderBookController(ISender sender) : ControllerBase
 
         return Ok(minutes);
     }
+
+    /// <summary>
+    ///     The walls of the order book of the instrument that stood in <c>[from, to)</c>: started before <c>to</c> and did not end before
+    ///     <c>from</c>, from the latest start back; at most 1000 an answer. A window that holds more gives in <c>next</c> the cursor to ask
+    ///     the rest with in <c>cursor</c>, null otherwise. A wall is one price level of a side, <c>bid</c> or <c>ask</c>, worth at least
+    ///     1 % of the median value of the visible book over the hour for a minute; storage keeps the ones that stood five minutes or more,
+    ///     for 90 days. Its sizes are in the base asset: placed, remaining, filled by trades against it, cancelled, and how many trades
+    ///     filled it. <c>endedAt</c> and <c>end</c> are null while it stands; <c>end</c> is <c>filled</c>, <c>cancelled</c>,
+    ///     <c>outOfView</c> or <c>lost</c>. <paramref name="minTurnover" /> leaves out the walls whose placed size times price is less, in
+    ///     the quote asset, and <paramref name="minSeconds" /> the ones that stood shorter, an open wall counted up to now; neither counts
+    ///     against the 1000. Only the perpetual contracts of Bybit quoted in USDT have walls; any other instrument gives none. A value below
+    ///     zero, a window that does not end after it starts or a cursor that is not one is a 400; an instrument the catalog does not have is
+    ///     a 404.
+    /// </summary>
+    [HttpGet("walls")]
+    [ProducesResponseType<OrderBookWallsInternal>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetWalls(
+        Guid instrumentId,
+        [FromQuery] [BindRequired] DateTimeOffset from,
+        [FromQuery] [BindRequired] DateTimeOffset to,
+        [FromQuery] decimal? minTurnover,
+        [FromQuery] int? minSeconds,
+        [FromQuery] string? cursor,
+        CancellationToken cancellationToken)
+    {
+        WallCursor? after = null;
+
+        if (cursor is not null && (after = WallCursor.Parse(cursor)) is null)
+        {
+            return Problem("The cursor is not one a read of walls gave.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        WallWindow window;
+
+        try
+        {
+            window = new WallWindow(from, to, minTurnover, minSeconds, after);
+        }
+        catch (ArgumentException exception)
+        {
+            return Problem(exception.Message, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        OrderBookWallsInternal walls = await sender.Send(new GetOrderBookWallsQuery(instrumentId, window), cancellationToken);
+
+        return Ok(walls);
+    }
 }
