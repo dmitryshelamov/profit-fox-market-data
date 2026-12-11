@@ -416,7 +416,19 @@ public class OrderBookStreamBackgroundServiceTests
 
         public bool Ended { get; private set; }
 
-        public IReadOnlyCollection<string> Symbols { get; } = symbols;
+        /// <summary>
+        ///     Bybit refuses to subscribe anew: the symbol leaves the subscription, as the client leaves the symbols of its request.
+        /// </summary>
+        public bool RefusesResubscription { get; set; }
+
+        /// <summary>
+        ///     A resubscription waits for this until its token is cancelled, as one to a Bybit that does not answer.
+        /// </summary>
+        public TaskCompletionSource? Hangs { get; set; }
+
+        public List<string> Subscribed { get; } = [.. symbols];
+
+        public IReadOnlyCollection<string> Symbols => [.. Subscribed];
 
         public ValueTask DisposeAsync()
         {
@@ -430,8 +442,55 @@ public class OrderBookStreamBackgroundServiceTests
             Lost([symbol]);
             Resubscribed.Enqueue(symbol);
 
+            if (Hangs is not null)
+            {
+                return Hangs.Task.WaitAsync(cancellationToken);
+            }
+
+            if (RefusesResubscription)
+            {
+                Subscribed.Remove(symbol);
+
+                return Task.FromException(new TransientExchangeException("Bybit did not take the subscription."));
+            }
+
             return Task.CompletedTask;
         }
+    }
+
+    [Test]
+    public async Task A_book_that_Bybit_does_not_subscribe_to_again_keeps_its_walls_and_goes_on_with_them_once_subscribed_anew()
+    {
+        Subscription subscription = await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        TakeSavedWalls();
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+
+        // Crossed at 09:06:05 and 09:06:06; Bybit does not take the new subscription.
+        subscription.RefusesResubscription = true;
+        Bid(subscription, price: 100.10m, size: 10m);
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(9));
+        Wall forgotten = TakeSavedWalls().SelectMany(walls => walls).Single();
+        LiveOrderBook? whileForgotten = _services!.GetRequiredService<LiveOrderBooks>().Get(Btc.Id);
+
+        // The next read of the catalog subscribes to it anew at 09:06:59.
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(59));
+        Subscription anew = await _stream.NextAsync();
+        Calm(anew, wall: true);
+        await PassUntilAsync(Minute.AddMinutes(7).AddSeconds(1));
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+        await PassUntilAsync(Minute.AddMinutes(7).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(forgotten.Fills, Is.EqualTo(1));
+            Assert.That(whileForgotten, Is.Null);
+            Assert.That(anew.Symbols, Is.EqualTo(new[] { "BTCUSDT" }));
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddMinutes(1)));
+            Assert.That(wall.End, Is.Null);
+            Assert.That(wall.Fills, Is.EqualTo(2));
+        });
     }
 
     [Test]
@@ -607,6 +666,40 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_build_of_the_map_that_fails_is_tried_again_at_the_next_save()
+    {
+        _time = new WatchedTimeProvider(new DateTimeOffset(year: 2026, month: 12, day: 11, hour: 23, minute: 44, second: 59, TimeSpan.Zero));
+        var midnight = new DateTimeOffset(year: 2026, month: 12, day: 12, hour: 0, minute: 0, second: 0, TimeSpan.Zero);
+        _sender.Send(Arg.Any<BuildOrderBookMapColumnsCommand>(), Arg.Any<CancellationToken>())
+            .Returns(
+                call =>
+                {
+                    Saved(call);
+
+                    return Task.FromException(new InvalidOperationException("Storage is down."));
+                },
+                Saved);
+        BybitHas(Btc);
+        await StartAsync();
+        Snapshot(await _stream.NextAsync(), "BTCUSDT");
+
+        await PassUntilAsync(midnight.AddSeconds(9));
+
+        BuildOrderBookMapColumnsCommand[] builds = [.. _maps.OfType<BuildOrderBookMapColumnsCommand>()];
+        Assert.That(
+            builds,
+            Is.EqualTo(
+                new[]
+                {
+                    new BuildOrderBookMapColumnsCommand(MapInterval.FifteenMinutes, midnight.AddMinutes(-15)),
+                    new BuildOrderBookMapColumnsCommand(MapInterval.FifteenMinutes, midnight.AddMinutes(-15)),
+                    new BuildOrderBookMapColumnsCommand(MapInterval.OneHour, midnight.AddHours(-1)),
+                    new BuildOrderBookMapColumnsCommand(MapInterval.FourHours, midnight.AddHours(-4)),
+                    new BuildOrderBookMapColumnsCommand(MapInterval.OneDay, midnight.AddDays(-1))
+                }));
+    }
+
+    [Test]
     public async Task A_change_of_the_depth_resubscribes_every_contract_at_the_next_read_of_the_catalog()
     {
         await StartAsync();
@@ -706,6 +799,38 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_collection_turned_off_and_on_again_saves_what_it_had_and_goes_on_with_its_walls()
+    {
+        Subscription subscription = await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        TakeSavedWalls();
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+
+        // Off at the read of the catalog of 09:06:59, on again at the one of 09:07:59.
+        Change("OrderBookStream:Bybit:Enabled", "False");
+        await PassUntilAsync(Minute.AddMinutes(7).AddSeconds(4));
+        Wall whileOff = TakeSavedWalls().SelectMany(walls => walls).Single();
+        OrderBookMapColumn[] columns = [.. _maps.OfType<SaveOrderBookMapColumnsCommand>().SelectMany(save => save.Columns)];
+        Change("OrderBookStream:Bybit:Enabled", "True");
+        await PassUntilAsync(Minute.AddMinutes(7).AddSeconds(59));
+        Subscription anew = await _stream.NextAsync();
+        Calm(anew, wall: true);
+        await PassUntilAsync(Minute.AddMinutes(8).AddSeconds(1));
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+        await PassUntilAsync(Minute.AddMinutes(8).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(subscription.Ended, Is.True);
+            Assert.That(whileOff.Fills, Is.EqualTo(1));
+            Assert.That(columns.Select(column => column.Time), Does.Contain(Minute.AddMinutes(5)));
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddMinutes(1)));
+            Assert.That(wall.Fills, Is.EqualTo(2));
+        });
+    }
+
+    [Test]
     public async Task A_collection_turned_off_ends_its_subscriptions_and_samples_nothing_from_the_next_read_of_the_catalog()
     {
         BybitHas(Btc);
@@ -787,6 +912,56 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_lost_wall_whose_saves_fail_goes_once_in_a_save_after_the_collection_was_turned_off_and_on()
+    {
+        _sender.Send(Arg.Any<SaveOrderBookWallsCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                Saved(call);
+
+                return _time.GetUtcNow() < Minute.AddMinutes(2) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Task.CompletedTask;
+            });
+        _stored = [StoredAt9950(Delisted)];
+        BybitHas(Btc, Delisted);
+        await StartAsync();
+
+        // Off at the read of the catalog of 09:00:59, on again at the one of 09:01:59.
+        Change("OrderBookStream:Bybit:Enabled", "False");
+        await PassUntilAsync(Minute.AddSeconds(59));
+        Change("OrderBookStream:Bybit:Enabled", "True");
+        await PassUntilAsync(Minute.AddMinutes(2).AddSeconds(4));
+
+        Assert.That(TakeSavedWalls()[^1], Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public async Task A_pass_that_fails_is_logged_and_the_passes_after_it_go_on()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        var failed = false;
+        _service!.Sampled += (_, _) =>
+        {
+            if (!failed)
+            {
+                failed = true;
+
+                throw new InvalidOperationException("A listener failed.");
+            }
+        };
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+
+        await PassSecondsAsync(count: 3);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 3)));
+            Assert.That(Logged(LogLevel.Error), Is.Not.Empty);
+        });
+    }
+
+    [Test]
     public async Task A_minute_is_saved_after_its_end_with_its_samples_and_the_mean_of_each_value_over_them()
     {
         BybitHas(Btc);
@@ -839,6 +1014,55 @@ public class OrderBookStreamBackgroundServiceTests
             Assert.That(OrderBookStreamBackgroundService.NextSecond(early, Minute), Is.EqualTo(Minute.AddSeconds(1)));
             Assert.That(OrderBookStreamBackgroundService.NextSecond(Minute.AddMilliseconds(3), Minute), Is.EqualTo(Minute.AddSeconds(1)));
             Assert.That(OrderBookStreamBackgroundService.NextSecond(Minute.AddSeconds(2.3), Minute), Is.EqualTo(Minute.AddSeconds(3)));
+        });
+    }
+
+    [Test]
+    public async Task A_resubscription_that_waits_on_Bybit_does_not_hold_the_passes_over_the_other_books()
+    {
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT", bid: 100.0m, ask: 100.1m);
+        Snapshot(subscription, "ETHUSDT");
+        subscription.Hangs = new TaskCompletionSource();
+
+        Change(subscription, "BTCUSDT", [new OrderBookLevel(price: 100.2m, size: 3m)], []);
+        await PassSecondsAsync(count: 5);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(subscription.Resubscribed, Is.EqualTo(new[] { "BTCUSDT" }));
+            Assert.That(SampledAt(Eth), Is.EqualTo(Seconds(Minute, count: 5)));
+        });
+    }
+
+    [Test]
+    public async Task A_save_of_the_map_that_fails_is_sent_again_and_the_builds_wait_for_it()
+    {
+        _time = new WatchedTimeProvider(new DateTimeOffset(year: 2026, month: 12, day: 11, hour: 23, minute: 44, second: 59, TimeSpan.Zero));
+        var midnight = new DateTimeOffset(year: 2026, month: 12, day: 12, hour: 0, minute: 0, second: 0, TimeSpan.Zero);
+        _sender.Send(Arg.Any<SaveOrderBookMapColumnsCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                Saved(call);
+
+                return _time.GetUtcNow() == midnight.AddSeconds(4) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Task.CompletedTask;
+            });
+        BybitHas(Btc);
+        await StartAsync();
+        Snapshot(await _stream.NextAsync(), "BTCUSDT");
+        await PassUntilAsync(midnight.AddSeconds(-1));
+        int before = _maps.Count;
+
+        await PassUntilAsync(midnight.AddSeconds(9));
+
+        object[] after = [.. _maps.Skip(before)];
+        Assert.Multiple(() =>
+        {
+            Assert.That(after[0], Is.InstanceOf<SaveOrderBookMapColumnsCommand>());
+            Assert.That(after[1], Is.InstanceOf<SaveOrderBookMapColumnsCommand>());
+            Assert.That(((SaveOrderBookMapColumnsCommand)after[1]).Columns, Is.EqualTo(((SaveOrderBookMapColumnsCommand)after[0]).Columns));
+            Assert.That(after.Skip(2).ToArray(), Has.Length.EqualTo(4).And.All.InstanceOf<BuildOrderBookMapColumnsCommand>());
         });
     }
 
@@ -1096,6 +1320,24 @@ public class OrderBookStreamBackgroundServiceTests
             Assert.That(subscription.Depth, Is.EqualTo(1000));
             Assert.That(subscription.Symbols, Is.EqualTo(new[] { "BTCUSDT" }));
             Assert.That(_stream.HasNext(), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task The_book_of_now_has_no_walls_while_the_restored_ones_wait_for_a_threshold()
+    {
+        _stored = [StoredAt9950(Btc)];
+        BybitHas(Btc);
+        await StartAsync();
+        Calm(await _stream.NextAsync(), wall: true);
+
+        await PassSecondsAsync(count: 5);
+
+        LiveOrderBook? book = _services!.GetRequiredService<LiveOrderBooks>().Get(Btc.Id);
+        Assert.Multiple(() =>
+        {
+            Assert.That(book?.WallThreshold, Is.Null);
+            Assert.That(book?.Walls, Is.Empty);
         });
     }
 
