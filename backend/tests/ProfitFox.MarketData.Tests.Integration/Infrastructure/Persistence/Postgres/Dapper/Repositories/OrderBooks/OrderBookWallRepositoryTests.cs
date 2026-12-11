@@ -110,6 +110,36 @@ public class OrderBookWallRepositoryTests
     }
 
     [Test]
+    public async Task An_open_wall_whose_row_of_the_history_was_dropped_is_still_read_back_as_open()
+    {
+        Wall open = WallGenerator.Generate(Sol.Id, Start);
+        await _repository.SaveAsync([open], Saved, CancellationToken.None);
+        await using var connection = new NpgsqlConnection(IntegrationEnvironment.ConnectionString);
+        await connection.ExecuteAsync("DELETE FROM order_book_walls");
+
+        IReadOnlyList<StoredWall> stored = await _repository.GetOpenAsync(CancellationToken.None);
+
+        Assert.That(stored, Is.EqualTo(new[] { new StoredWall(open, Saved) }));
+    }
+
+    [Test]
+    public async Task A_wall_saved_as_ended_is_no_longer_read_back_as_open()
+    {
+        await _repository.SaveAsync([WallGenerator.Generate(Sol.Id, Start)], Saved, CancellationToken.None);
+
+        await _repository.SaveAsync(
+            [WallGenerator.Generate(Sol.Id, Start, endedAt: Start.AddMinutes(9), end: WallEnd.Cancelled)],
+            Saved.AddMinutes(5),
+            CancellationToken.None);
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(await _repository.GetOpenAsync(CancellationToken.None), Is.Empty);
+            Assert.That((await StoredAsync()).Single().End, Is.EqualTo("Cancelled"));
+        });
+    }
+
+    [Test]
     public async Task The_open_walls_of_every_instrument_are_read_back_as_stored_with_when_they_were_saved_last()
     {
         Wall open = WallGenerator.Generate(Sol.Id, Start);

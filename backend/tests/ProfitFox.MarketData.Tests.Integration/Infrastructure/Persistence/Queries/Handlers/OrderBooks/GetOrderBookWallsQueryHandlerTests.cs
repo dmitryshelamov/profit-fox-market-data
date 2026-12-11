@@ -138,6 +138,35 @@ public class GetOrderBookWallsQueryHandlerTests
     }
 
     [Test]
+    public async Task A_window_of_1500_walls_of_one_start_gives_them_in_two_answers_with_no_gap_and_no_repeat()
+    {
+        await SaveAsync([.. Enumerable.Range(start: 0, count: 1500).Select(wall => Ended(Hour, Hour.AddMinutes(10), price: 200m + wall * 0.01m))]);
+
+        OrderBookWallsInternal first = await ReadAsync(Sol.Id, new WallWindow(Hour, Hour.AddHours(1)));
+        OrderBookWallsInternal rest = await ReadAsync(Sol.Id, new WallWindow(Hour, Hour.AddHours(1), after: WallCursor.Parse(first.Next!)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Walls, Has.Count.EqualTo(1000));
+            Assert.That(rest.Walls, Has.Count.EqualTo(500));
+            Assert.That(rest.Next, Is.Null);
+            Assert.That(
+                first.Walls.Concat(rest.Walls).Select(wall => wall.Price),
+                Is.EquivalentTo(Enumerable.Range(start: 0, count: 1500).Select(wall => 200m + wall * 0.01m)));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_open_since_a_month_before_the_window_comes_in_it()
+    {
+        await SaveAsync(WallGenerator.Generate(Sol.Id, Hour.AddDays(-30)));
+
+        WallInternal wall = (await ReadAsync(Sol.Id, new WallWindow(Hour, Hour.AddHours(1)))).Walls.Single();
+
+        Assert.That(wall.StartedAt, Is.EqualTo(Hour.AddDays(-30)));
+    }
+
+    [Test]
     public void An_instrument_the_catalog_does_not_have_is_not_found()
     {
         Assert.ThrowsAsync<InstrumentNotFoundException>(() => ReadAsync(Guid.NewGuid(), new WallWindow(Hour, Hour.AddHours(1))));
