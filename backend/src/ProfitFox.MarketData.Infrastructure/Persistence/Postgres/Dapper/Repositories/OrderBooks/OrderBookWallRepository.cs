@@ -42,7 +42,8 @@ internal sealed class OrderBookWallRepository(NpgsqlConnection connection) : IOr
                 row.Placed,
                 row.Remaining,
                 row.Filled,
-                row.Fills),
+                row.Fills,
+                threshold: 0),
             row.SavedAt);
     }
 }

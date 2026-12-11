@@ -48,6 +48,12 @@ public sealed record Wall
     public int Fills { get; }
 
     /// <summary>
+    ///     The threshold of the book when the wall started, in the quote asset: the wall ends below half of it, whatever the threshold
+    ///     of the book is later.
+    /// </summary>
+    public decimal Threshold { get; }
+
+    /// <summary>
     ///     What the trades took of the wall: <see cref="Traded" />, no more than what left the level.
     /// </summary>
     public decimal Filled => Math.Min(Traded, Math.Max(Placed - Remaining, 0));
@@ -67,7 +73,8 @@ public sealed record Wall
         decimal placed,
         decimal remaining,
         decimal traded,
-        int fills)
+        int fills,
+        decimal threshold)
     {
         InstrumentId = instrumentId;
         Side = side;
@@ -79,14 +86,15 @@ public sealed record Wall
         Remaining = remaining;
         Traded = traded;
         Fills = fills;
+        Threshold = threshold;
     }
 
     /// <summary>
-    ///     A wall that starts at <paramref name="time" /> with the level of <paramref name="size" />.
+    ///     A wall that starts at <paramref name="time" /> with the level of <paramref name="size" />, at the threshold of the book then.
     /// </summary>
-    public static Wall Start(Guid instrumentId, OrderBookSide side, decimal price, DateTimeOffset time, decimal size)
+    public static Wall Start(Guid instrumentId, OrderBookSide side, decimal price, DateTimeOffset time, decimal size, decimal threshold)
     {
-        return new Wall(instrumentId, side, price, time, endedAt: null, end: null, size, size, traded: 0, fills: 0);
+        return new Wall(instrumentId, side, price, time, endedAt: null, end: null, size, size, traded: 0, fills: 0, threshold);
     }
 
     /// <summary>
@@ -96,7 +104,7 @@ public sealed record Wall
     {
         return size == Remaining
             ? this
-            : new Wall(InstrumentId, Side, Price, StartedAt, EndedAt, End, Placed + Math.Max(size - Remaining, 0), size, Traded, Fills);
+            : new Wall(InstrumentId, Side, Price, StartedAt, EndedAt, End, Placed + Math.Max(size - Remaining, 0), size, Traded, Fills, Threshold);
     }
 
     /// <summary>
@@ -104,7 +112,7 @@ public sealed record Wall
     /// </summary>
     public Wall Trade(decimal size)
     {
-        return new Wall(InstrumentId, Side, Price, StartedAt, EndedAt, End, Placed, Remaining, Traded + size, Fills + 1);
+        return new Wall(InstrumentId, Side, Price, StartedAt, EndedAt, End, Placed, Remaining, Traded + size, Fills + 1, Threshold);
     }
 
     /// <summary>
@@ -120,6 +128,6 @@ public sealed record Wall
     /// </summary>
     public Wall Close(WallEnd end, DateTimeOffset time)
     {
-        return new Wall(InstrumentId, Side, Price, StartedAt, time, end, Placed, Remaining, Traded, Fills);
+        return new Wall(InstrumentId, Side, Price, StartedAt, time, end, Placed, Remaining, Traded, Fills, Threshold);
     }
 }

@@ -6,8 +6,8 @@ namespace ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Order
 public static class WallGenerator
 {
     /// <summary>
-    ///     A wall of sell orders of 240.00 that started at <paramref name="startedAt" />: 3333 placed, 3033 left, 300 filled in two trades,
-    ///     and open unless said otherwise.
+    ///     A wall of sell orders of 240.00 that started at <paramref name="startedAt" /> at a threshold of 800 000: 3333 placed, 3033 left,
+    ///     300 filled in two trades, and open unless said otherwise.
     /// </summary>
     public static Wall Generate(
         Guid instrumentId,
@@ -19,8 +19,9 @@ public static class WallGenerator
         decimal traded = 300m,
         int fills = 2,
         DateTimeOffset? endedAt = null,
-        WallEnd? end = null)
+        WallEnd? end = null,
+        decimal threshold = 800_000m)
     {
-        return new Wall(instrumentId, side, price, startedAt, endedAt, end, placed, remaining, traded, fills);
+        return new Wall(instrumentId, side, price, startedAt, endedAt, end, placed, remaining, traded, fills, threshold);
     }
 }

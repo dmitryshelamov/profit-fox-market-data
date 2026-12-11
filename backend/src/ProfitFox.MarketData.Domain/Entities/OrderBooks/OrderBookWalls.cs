@@ -356,7 +356,7 @@ public sealed class OrderBookWalls : AggregateRoot
                 seen.Add(key);
                 Wall candidate = _candidates.TryGetValue(key, out Wall? watched)
                     ? watched.Observe(level.Size)
-                    : Wall.Start(InstrumentId, side, level.Price, sample.Time, level.Size);
+                    : Wall.Start(InstrumentId, side, level.Price, sample.Time, level.Size, threshold);
 
                 if (sample.Time - candidate.StartedAt < Rules.MinDuration)
                 {

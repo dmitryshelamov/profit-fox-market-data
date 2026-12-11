@@ -286,7 +286,16 @@ public class OrderBookStreamBackgroundServiceTests
     private static StoredWall StoredAt9950(Instrument instrument)
     {
         return new StoredWall(
-            WallGenerator.Generate(instrument.Id, Minute.AddDays(-1), OrderBookSide.Bid, price: 99.50m, placed: 150m, remaining: 100m, traded: 20m, fills: 3),
+            WallGenerator.Generate(
+                instrument.Id,
+                Minute.AddDays(-1),
+                OrderBookSide.Bid,
+                price: 99.50m,
+                placed: 150m,
+                remaining: 100m,
+                traded: 20m,
+                fills: 3,
+                threshold: 3000m),
             Start.AddMinutes(-2));
     }
 

@@ -70,6 +70,29 @@ public class OrderBookWallsTests
         Sample(count: 61);
     }
 
+    // A wall of sell orders of 240.00 with 3333 stored open a day ago at a threshold of 480 000, saved the last time a minute before the
+    // first sample.
+    private void Restored()
+    {
+        _walls.Restore(
+            [
+                new StoredWall(
+                    new Wall(
+                        InstrumentId,
+                        OrderBookSide.Ask,
+                        price: 240.00m,
+                        Start.AddDays(-1),
+                        endedAt: null,
+                        end: null,
+                        placed: 3333m,
+                        remaining: 3333m,
+                        traded: 0m,
+                        fills: 0,
+                        threshold: 480_000m),
+                    Start.AddMinutes(-1))
+            ]);
+    }
+
     private Wall? OpenAt(decimal price)
     {
         return _walls.Open.SingleOrDefault(wall => wall.Price == price);
@@ -280,6 +303,44 @@ public class OrderBookWallsTests
     }
 
     [Test]
+    public void A_wall_restored_from_storage_is_checked_against_its_own_threshold_on_the_first_sample()
+    {
+        Restored();
+        Calm();
+        Level(OrderBookSide.Ask, price: 240.00m, size: 3333m);
+        Sample();
+        Wall? checkedOnTheFirstSample = OpenAt(240.00m);
+
+        Level(OrderBookSide.Ask, price: 240.00m, size: 0m);
+        Sample();
+
+        Wall wall = Ended();
+        Assert.Multiple(() =>
+        {
+            Assert.That(_walls.Threshold, Is.Null);
+            Assert.That(checkedOnTheFirstSample?.StartedAt, Is.EqualTo(Start.AddDays(-1)));
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Cancelled));
+            Assert.That(wall.EndedAt, Is.EqualTo(Start.AddSeconds(1)));
+        });
+    }
+
+    [Test]
+    public void A_wall_restored_from_storage_whose_level_is_gone_ends_lost_on_the_first_sample()
+    {
+        Restored();
+        Calm();
+
+        Sample();
+
+        Wall wall = Ended();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Lost));
+            Assert.That(wall.EndedAt, Is.EqualTo(Start.AddMinutes(-1)));
+        });
+    }
+
+    [Test]
     public void A_wall_beyond_the_edge_of_a_side_not_visible_whole_ends_out_of_view_with_the_size_it_was_last_seen_with()
     {
         // 99 sell orders up to 250.00 and a wall of 252.00, the 100th: then a sell order of 240.05 pushes 252.00 out of view.
@@ -301,6 +362,26 @@ public class OrderBookWallsTests
             Assert.That(wall.End, Is.EqualTo(WallEnd.OutOfView));
             Assert.That(wall.EndedAt, Is.EqualTo(_time.AddSeconds(-1)));
             Assert.That(wall.Remaining, Is.EqualTo(2400m));
+        });
+    }
+
+    [Test]
+    public void A_wall_untouched_stays_when_the_threshold_grows_to_more_than_twice_its_own()
+    {
+        WallAt240();
+        decimal own = OpenAt(240.00m)!.Threshold;
+
+        // Buy orders of 230.00 worth 230 000 000 make the threshold about 2 800 000, and the wall of 800 000 less than half of it.
+        Level(OrderBookSide.Bid, price: 230.00m, size: 1_000_000m);
+        Sample(count: 300);
+
+        Wall? wall = OpenAt(240.00m);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_walls.Threshold, Is.GreaterThan(2 * 240.00m * 3333m));
+            Assert.That(wall?.Threshold, Is.EqualTo(own));
+            Assert.That(wall?.EndedAt, Is.Null);
+            Assert.That(wall?.Remaining, Is.EqualTo(3333m));
         });
     }
 
