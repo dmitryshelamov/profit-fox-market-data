@@ -6,32 +6,57 @@ namespace ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Reposi
 
 internal static class OrderBookWallRepositoryQueries
 {
-    // The walls go as one array per column, so the walls of the whole market are one statement; a stored wall is replaced.
+    // The walls go as one array per column, so the walls of the whole market are one statement: the history takes every wall, a stored
+    // one replaced; the open walls take the ones that stand and lose the ones that ended.
     private const string SaveSql = """
-                                   INSERT INTO order_book_walls (
-                                       instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills, saved_at)
-                                   SELECT w.*, @SavedAt
-                                   FROM unnest(
-                                       @InstrumentIds::uuid[],
-                                       @Sides::text[],
-                                       @Prices::numeric[],
-                                       @StartedAts::timestamptz[],
-                                       @EndedAts::timestamptz[],
-                                       @Ends::text[],
-                                       @Placed::numeric[],
-                                       @Remaining::numeric[],
-                                       @Filled::numeric[],
-                                       @Cancelled::numeric[],
-                                       @Fills::integer[]) AS w
-                                   ON CONFLICT (instrument_id, started_at, side, price) DO UPDATE SET
-                                       ended_at = EXCLUDED.ended_at,
-                                       "end" = EXCLUDED."end",
-                                       placed = EXCLUDED.placed,
-                                       remaining = EXCLUDED.remaining,
-                                       filled = EXCLUDED.filled,
-                                       cancelled = EXCLUDED.cancelled,
-                                       fills = EXCLUDED.fills,
-                                       saved_at = EXCLUDED.saved_at
+                                   WITH walls AS (
+                                       SELECT *
+                                       FROM unnest(
+                                           @InstrumentIds::uuid[],
+                                           @Sides::text[],
+                                           @Prices::numeric[],
+                                           @StartedAts::timestamptz[],
+                                           @EndedAts::timestamptz[],
+                                           @Ends::text[],
+                                           @Placed::numeric[],
+                                           @Remaining::numeric[],
+                                           @Filled::numeric[],
+                                           @Cancelled::numeric[],
+                                           @Fills::integer[]) AS w(instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills)
+                                   ),
+                                   history AS (
+                                       INSERT INTO order_book_walls (
+                                           instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills, saved_at)
+                                       SELECT w.*, @SavedAt
+                                       FROM walls w
+                                       ON CONFLICT (instrument_id, started_at, side, price) DO UPDATE SET
+                                           ended_at = EXCLUDED.ended_at,
+                                           "end" = EXCLUDED."end",
+                                           placed = EXCLUDED.placed,
+                                           remaining = EXCLUDED.remaining,
+                                           filled = EXCLUDED.filled,
+                                           cancelled = EXCLUDED.cancelled,
+                                           fills = EXCLUDED.fills,
+                                           saved_at = EXCLUDED.saved_at
+                                   ),
+                                   standing AS (
+                                       INSERT INTO order_book_open_walls (
+                                           instrument_id, side, price, started_at, placed, remaining, filled, cancelled, fills, saved_at)
+                                       SELECT instrument_id, side, price, started_at, placed, remaining, filled, cancelled, fills, @SavedAt
+                                       FROM walls
+                                       WHERE ended_at IS NULL
+                                       ON CONFLICT (instrument_id, started_at, side, price) DO UPDATE SET
+                                           placed = EXCLUDED.placed,
+                                           remaining = EXCLUDED.remaining,
+                                           filled = EXCLUDED.filled,
+                                           cancelled = EXCLUDED.cancelled,
+                                           fills = EXCLUDED.fills,
+                                           saved_at = EXCLUDED.saved_at
+                                   )
+                                   DELETE FROM order_book_open_walls o
+                                   USING walls w
+                                   WHERE w.ended_at IS NOT NULL
+                                     AND o.instrument_id = w.instrument_id AND o.started_at = w.started_at AND o.side = w.side AND o.price = w.price
                                    """;
 
     private const string OpenSql = """
@@ -44,8 +69,7 @@ internal static class OrderBookWallRepositoryQueries
                                           filled AS "Filled",
                                           fills AS "Fills",
                                           saved_at AS "SavedAt"
-                                   FROM order_book_walls
-                                   WHERE ended_at IS NULL
+                                   FROM order_book_open_walls
                                    """;
 
     public static CommandDefinition Save(IReadOnlyCollection<Wall> walls, DateTimeOffset savedAt, CancellationToken cancellationToken)

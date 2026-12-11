@@ -9,8 +9,8 @@ public sealed class CreateOrderBookWallsTableMigration : Migration
     // stands, and how it ended. The sizes are in the base asset, as Bybit gave them, so unconstrained numeric keeps them exactly: what was
     // placed, what remains, what the trades filled and what was cancelled, and how many trades filled it. saved_at is the time of the
     // last save, the end of a wall a restart finds gone. A wall is saved again as it changes, under the same key. Daily chunks by the start,
-    // each compressed once it is 7 days old and dropped once it is 90 days old; a segment per instrument. The open walls of every
-    // instrument are read at the start of the collection, so they have an index of their own.
+    // each compressed once it is 7 days old and dropped once it is 90 days old; a segment per instrument. The open walls are kept apart
+    // as well, in order_book_open_walls, which the start of the collection reads.
     public override void Up()
     {
         Execute.Sql(
@@ -31,8 +31,6 @@ public sealed class CreateOrderBookWallsTableMigration : Migration
                 CONSTRAINT order_book_walls_pk PRIMARY KEY (instrument_id, started_at, side, price),
                 CONSTRAINT order_book_walls_instrument_id_fk FOREIGN KEY (instrument_id) REFERENCES instruments (id)
             );
-
-            CREATE INDEX order_book_walls_open_idx ON order_book_walls (instrument_id) WHERE ended_at IS NULL;
 
             SELECT create_hypertable('order_book_walls', by_range('started_at', INTERVAL '1 day'));
 
