@@ -126,7 +126,7 @@ public sealed class OrderBook : AggregateRoot
 
         _crossedSamples = 0;
 
-        return new OrderBookSample(time, bid, ask);
+        return new OrderBookSample(time, bid, ask, buySlippage: null, sellSlippage: null, bidReach: null, askReach: null, []);
     }
 
     private static void Apply(SortedList<decimal, decimal> side, IEnumerable<OrderBookLevel> levels)
