@@ -170,6 +170,20 @@ public class BybitOrderBookStreamClientTests
         });
     }
 
+    // Bybit sends a change with the update id 1 after its own service restarted: it holds the whole book.
+    [Test]
+    public async Task A_change_with_the_update_id_1_is_told_as_a_snapshot()
+    {
+        await SubscribeAsync(depth: 1000, "BTCUSDT");
+
+        await _server.PushMessageAsync(
+            Linear,
+            FakeBybitSocketServer.OrderBook(depth: 1000, "BTCUSDT", snapshot: false, Time, [(99.9m, 10m)], [(100.1m, 4m)], updateId: 1, sequence: 900));
+
+        BybitOrderBookUpdate update = await NextUpdateAsync();
+        Assert.That(update.IsSnapshot, Is.True);
+    }
+
     [Test]
     public async Task A_subscription_Bybit_refuses_fails_and_leaves_nothing_subscribed()
     {

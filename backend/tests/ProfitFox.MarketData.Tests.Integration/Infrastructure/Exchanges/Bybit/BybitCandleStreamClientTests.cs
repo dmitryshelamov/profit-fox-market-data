@@ -189,6 +189,20 @@ public class BybitCandleStreamClientTests
     }
 
     [Test]
+    public async Task A_listener_of_trades_that_fails_leaves_the_buy_volume_of_the_candle_as_it_is()
+    {
+        IBybitLinearTradeListener listener = Substitute.For<IBybitLinearTradeListener>();
+        listener.When(trades => trades.Traded(Arg.Any<BybitLinearTrade>())).Do(_ => throw new InvalidOperationException("The listener failed."));
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        await SubscribeAsync(BybitCategory.Linear, "BTCUSDT");
+
+        await _server.PushAsync(Linear, "publicTrade.BTCUSDT", FakeBybitSocketServer.Trade("BTCUSDT", Minute, "Buy", quantity: 2m));
+        await _server.PushAsync(Linear, "kline.1.BTCUSDT", FakeBybitSocketServer.Kline(Minute, open: 5m, high: 8m, low: 4m, close: 7m, volume: 2m, turnover: 10m));
+
+        Assert.That((await ClosedAsync()).Candle.BuyVolume, Is.EqualTo(2m));
+    }
+
+    [Test]
     public async Task Every_linear_trade_goes_to_the_listener_of_trades_as_well_and_a_trade_of_spot_does_not()
     {
         var heard = Channel.CreateUnbounded<BybitLinearTrade>();

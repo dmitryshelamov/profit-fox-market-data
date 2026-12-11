@@ -18,6 +18,11 @@ internal static class BybitRegistrar
     // about eight times as many by the length of their names.
     private const int StreamTopicsPerConnection = 100;
 
+    /// <summary>
+    ///     The key of the client of the sockets of the order books.
+    /// </summary>
+    public const string OrderBookSockets = "order-books";
+
     private static readonly Uri TradeArchiveAddress = new Uri("https://public.bybit.com/");
 
     /// <summary>
