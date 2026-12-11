@@ -86,7 +86,7 @@ public sealed record Wall
     /// </summary>
     public static Wall Start(Guid instrumentId, OrderBookSide side, decimal price, DateTimeOffset time, decimal size)
     {
-        throw new NotImplementedException();
+        return new Wall(instrumentId, side, price, time, endedAt: null, end: null, size, size, traded: 0, fills: 0);
     }
 
     /// <summary>
@@ -94,7 +94,9 @@ public sealed record Wall
     /// </summary>
     public Wall Observe(decimal size)
     {
-        throw new NotImplementedException();
+        return size == Remaining
+            ? this
+            : new Wall(InstrumentId, Side, Price, StartedAt, EndedAt, End, Placed + Math.Max(size - Remaining, 0), size, Traded, Fills);
     }
 
     /// <summary>
@@ -102,7 +104,7 @@ public sealed record Wall
     /// </summary>
     public Wall Trade(decimal size)
     {
-        throw new NotImplementedException();
+        return new Wall(InstrumentId, Side, Price, StartedAt, EndedAt, End, Placed, Remaining, Traded + size, Fills + 1);
     }
 
     /// <summary>
@@ -110,7 +112,7 @@ public sealed record Wall
     /// </summary>
     public Wall Close(DateTimeOffset time)
     {
-        throw new NotImplementedException();
+        return Close(Filled >= Cancelled ? WallEnd.Filled : WallEnd.Cancelled, time);
     }
 
     /// <summary>
@@ -118,6 +120,6 @@ public sealed record Wall
     /// </summary>
     public Wall Close(WallEnd end, DateTimeOffset time)
     {
-        throw new NotImplementedException();
+        return new Wall(InstrumentId, Side, Price, StartedAt, time, end, Placed, Remaining, Traded, Fills);
     }
 }

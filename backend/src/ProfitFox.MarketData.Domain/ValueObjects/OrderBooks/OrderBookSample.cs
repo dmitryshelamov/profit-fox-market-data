@@ -67,6 +67,12 @@ public sealed record OrderBookSample
     /// </summary>
     public IReadOnlyList<OrderBookBand> Bands { get; }
 
+    /// <summary>
+    ///     What every visible level of both sides is worth, price times size, in the quote asset: the measure the threshold of a wall is a
+    ///     share of.
+    /// </summary>
+    public decimal Turnover { get; }
+
     public OrderBookSample(
         DateTimeOffset time,
         decimal bid,
@@ -75,7 +81,8 @@ public sealed record OrderBookSample
         decimal? sellSlippage,
         decimal? bidReach,
         decimal? askReach,
-        IReadOnlyList<OrderBookBand> bands)
+        IReadOnlyList<OrderBookBand> bands,
+        decimal turnover)
     {
         Time = time;
         Bid = bid;
@@ -85,5 +92,6 @@ public sealed record OrderBookSample
         BidReach = bidReach;
         AskReach = askReach;
         Bands = bands;
+        Turnover = turnover;
     }
 }

@@ -1,4 +1,5 @@
 using ProfitFox.MarketData.Domain.Entities.Base;
+using ProfitFox.MarketData.Domain.Entities.OrderBooks.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 
 namespace ProfitFox.MarketData.Domain.Entities.OrderBooks;
@@ -143,11 +144,55 @@ public sealed class OrderBook : AggregateRoot
             1 - bids.AveragePrice / mid,
             bids.Reach,
             asks.Reach,
-            bands);
+            bands,
+            bids.Turnover + asks.Turnover);
+    }
+
+    /// <summary>
+    ///     The size of the level of <paramref name="price" /> on the side; zero when there is none.
+    /// </summary>
+    public decimal SizeAt(OrderBookSide side, decimal price)
+    {
+        return Of(side).GetValueOrDefault(price);
+    }
+
+    /// <summary>
+    ///     Whether the book shows the price on the side: a side that holds as many levels as the subscription gives does not show what is
+    ///     beyond its last level.
+    /// </summary>
+    public bool Shows(OrderBookSide side, decimal price)
+    {
+        SortedList<decimal, decimal> levels = Of(side);
+
+        return levels.Count < Depth || levels.Comparer.Compare(price, levels.GetKeyAtIndex(levels.Count - 1)) <= 0;
+    }
+
+    /// <summary>
+    ///     The levels of the side worth at least <paramref name="turnover" />, price times size, the best first.
+    /// </summary>
+    public IEnumerable<OrderBookLevel> LevelsWorth(OrderBookSide side, decimal turnover)
+    {
+        SortedList<decimal, decimal> levels = Of(side);
+
+        for (var index = 0; index < levels.Count; index++)
+        {
+            decimal price = levels.GetKeyAtIndex(index);
+            decimal size = levels.GetValueAtIndex(index);
+
+            if (price * size >= turnover)
+            {
+                yield return new OrderBookLevel(price, size);
+            }
+        }
+    }
+
+    private SortedList<decimal, decimal> Of(OrderBookSide side)
+    {
+        return side == OrderBookSide.Bid ? _bids : _asks;
     }
 
     // One walk over a side from its best level out: the depths of the bands, which nest, the average price of a market order of the
-    // slippage amount, and the reach when the side is not visible whole.
+    // slippage amount, the reach when the side is not visible whole and what the whole side is worth.
     private Side Measure(SortedList<decimal, decimal> side, decimal mid)
     {
         int count = side.Count;
@@ -175,11 +220,6 @@ public sealed class OrderBook : AggregateRoot
                 }
             }
 
-            if (band == depths.Length && left == 0)
-            {
-                break;
-            }
-
             decimal worth = price * size;
             sum += worth;
 
@@ -205,7 +245,7 @@ public sealed class OrderBook : AggregateRoot
             }
         }
 
-        return new Side(depths, left == 0 ? OrderBookSample.SlippageAmount / bought : null, reach);
+        return new Side(depths, left == 0 ? OrderBookSample.SlippageAmount / bought : null, reach, sum);
     }
 
     private static void Apply(SortedList<decimal, decimal> side, IEnumerable<OrderBookLevel> levels)
@@ -235,5 +275,5 @@ public sealed class OrderBook : AggregateRoot
         return levels;
     }
 
-    private readonly record struct Side(decimal?[] Depths, decimal? AveragePrice, decimal? Reach);
+    private readonly record struct Side(decimal?[] Depths, decimal? AveragePrice, decimal? Reach, decimal Turnover);
 }
