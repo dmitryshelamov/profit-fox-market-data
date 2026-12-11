@@ -60,6 +60,6 @@ internal sealed class GetOrderBookWallsQueryHandler(IInstrumentRepository instru
             row.Remaining,
             row.Filled,
             row.Fills,
-            threshold: 0);
+            row.Threshold);
     }
 }

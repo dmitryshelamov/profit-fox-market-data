@@ -8,9 +8,10 @@ namespace ProfitFox.MarketData.Domain.Entities.OrderBooks;
 ///     The walls of the order book of one contract, found on the samples of its collected book and the trades at their prices. A wall is
 ///     one level, never a cluster of them: a level becomes one once it is worth <see cref="Threshold" /> on every sample for
 ///     <see cref="WallRules.MinDuration" />, from the first of those samples on, and ends on the sample where it is worth less than half
-///     the threshold or is gone, as filled or cancelled, or where its price left a side not visible whole, as out of view. An ended wall
-///     never opens again: the same level makes a new one. While the book is not collected the walls stay as they are; the first sample
-///     after it is again goes on with the ones whose level is still worth half the threshold, and ends the others as lost. The book and
+///     its own threshold, the one of its start, or is gone, as filled or cancelled, or where its price left a side not visible whole, as
+///     out of view. An ended wall never opens again: the same level makes a new one. While the book is not collected the walls stay as
+///     they are; the first sample after it is again goes on with the ones whose level is still worth half their threshold, and ends the
+///     others as lost. The walls stand by their own thresholds, so they are followed while the book has none. The book and
 ///     the trades come apart, so a trade of before the end of a wall that comes after it still counts for <see cref="LateTrades" />, and
 ///     only then is the end of the wall settled, filled or cancelled. Nothing of this is stored here: what storage should hold is taken
 ///     with <see cref="TakeToSave" />.
@@ -66,7 +67,7 @@ public sealed class OrderBookWalls : AggregateRoot
     // contract's own, so the contracts that started together do not compute it in the same pass.
     private DateTimeOffset? _computeAt;
 
-    // The book was rebuilt, or the walls were restored: the next sample with a threshold checks them.
+    // The book was rebuilt, or the walls were restored: the next sample checks them.
     private bool _toCheck;
 
     public Guid InstrumentId { get; }
@@ -99,8 +100,8 @@ public sealed class OrderBookWalls : AggregateRoot
     }
 
     /// <summary>
-    ///     Takes the walls storage held open when the app started. They stay open until the first sample with a threshold, which they are
-    ///     checked against as after a rebuild of the book; one found gone ended when it was saved the last time.
+    ///     Takes the walls storage held open when the app started. They stay open until the first sample, which they are checked against
+    ///     with their own thresholds as after a rebuild of the book; one found gone ended when it was saved the last time.
     /// </summary>
     public void Restore(IEnumerable<StoredWall> walls)
     {
@@ -133,19 +134,22 @@ public sealed class OrderBookWalls : AggregateRoot
         Settle(sample.Time);
         Measure(sample);
 
-        if (Threshold is not { } threshold)
-        {
-            return [];
-        }
-
         if (_toCheck)
         {
-            Check(book, sample, threshold);
+            Check(book, sample);
             _toCheck = false;
         }
         else
         {
-            Follow(book, sample, threshold);
+            Follow(book, sample);
+        }
+
+        // A new wall needs a threshold of the book now: without one, no level is on its way to become one.
+        if (Threshold is not { } threshold)
+        {
+            _candidates.Clear();
+
+            return [];
         }
 
         return Watch(book, sample, threshold);
@@ -285,15 +289,15 @@ public sealed class OrderBookWalls : AggregateRoot
         return count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
     }
 
-    // The first sample after a rebuild or a restart: a wall whose level is still worth half the threshold goes on, any other ended as
+    // The first sample after a rebuild or a restart: a wall whose level is still worth half its threshold goes on, any other ended as
     // lost, at this sample, or at its last save for one restored from storage.
-    private void Check(OrderBook book, OrderBookSample sample, decimal threshold)
+    private void Check(OrderBook book, OrderBookSample sample)
     {
         foreach (((OrderBookSide side, decimal price) key, Wall wall) in _walls.ToArray())
         {
             decimal size = book.SizeAt(key.side, key.price);
 
-            if (book.Shows(key.side, key.price) && size * key.price >= threshold / 2)
+            if (book.Shows(key.side, key.price) && size * key.price >= wall.Threshold / 2)
             {
                 Change(key, wall.Observe(size));
             }
@@ -306,9 +310,9 @@ public sealed class OrderBookWalls : AggregateRoot
         _restored.Clear();
     }
 
-    // Every wall on a sample of the book it follows: out of view past the edge of a side not visible whole, ended below half the
+    // Every wall on a sample of the book it follows: out of view past the edge of a side not visible whole, ended below half its
     // threshold, else the size of its level now.
-    private void Follow(OrderBook book, OrderBookSample sample, decimal threshold)
+    private void Follow(OrderBook book, OrderBookSample sample)
     {
         foreach (((OrderBookSide side, decimal price) key, Wall wall) in _walls.ToArray())
         {
@@ -322,7 +326,7 @@ public sealed class OrderBookWalls : AggregateRoot
             decimal size = book.SizeAt(key.side, key.price);
             Wall seen = wall.Observe(size);
 
-            if (size * key.price < threshold / 2)
+            if (size * key.price < wall.Threshold / 2)
             {
                 End(key, seen.Close(sample.Time), byLevel: true);
             }

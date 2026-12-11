@@ -22,4 +22,6 @@ internal sealed record WallDb
     public decimal Filled { get; init; }
 
     public int Fills { get; init; }
+
+    public decimal Threshold { get; init; }
 }

@@ -22,11 +22,14 @@ internal static class OrderBookWallRepositoryQueries
                                            @Remaining::numeric[],
                                            @Filled::numeric[],
                                            @Cancelled::numeric[],
-                                           @Fills::integer[]) AS w(instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills)
+                                           @Fills::integer[],
+                                           @Thresholds::numeric[])
+                                           AS w(instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills, threshold)
                                    ),
                                    history AS (
                                        INSERT INTO order_book_walls (
-                                           instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills, saved_at)
+                                           instrument_id, side, price, started_at, ended_at, "end", placed, remaining, filled, cancelled, fills, threshold,
+                                           saved_at)
                                        SELECT w.*, @SavedAt
                                        FROM walls w
                                        ON CONFLICT (instrument_id, started_at, side, price) DO UPDATE SET
@@ -37,12 +40,13 @@ internal static class OrderBookWallRepositoryQueries
                                            filled = EXCLUDED.filled,
                                            cancelled = EXCLUDED.cancelled,
                                            fills = EXCLUDED.fills,
+                                           threshold = EXCLUDED.threshold,
                                            saved_at = EXCLUDED.saved_at
                                    ),
                                    standing AS (
                                        INSERT INTO order_book_open_walls (
-                                           instrument_id, side, price, started_at, placed, remaining, filled, cancelled, fills, saved_at)
-                                       SELECT instrument_id, side, price, started_at, placed, remaining, filled, cancelled, fills, @SavedAt
+                                           instrument_id, side, price, started_at, placed, remaining, filled, cancelled, fills, threshold, saved_at)
+                                       SELECT instrument_id, side, price, started_at, placed, remaining, filled, cancelled, fills, threshold, @SavedAt
                                        FROM walls
                                        WHERE ended_at IS NULL
                                        ON CONFLICT (instrument_id, started_at, side, price) DO UPDATE SET
@@ -51,6 +55,7 @@ internal static class OrderBookWallRepositoryQueries
                                            filled = EXCLUDED.filled,
                                            cancelled = EXCLUDED.cancelled,
                                            fills = EXCLUDED.fills,
+                                           threshold = EXCLUDED.threshold,
                                            saved_at = EXCLUDED.saved_at
                                    )
                                    DELETE FROM order_book_open_walls o
@@ -68,6 +73,7 @@ internal static class OrderBookWallRepositoryQueries
                                           remaining AS "Remaining",
                                           filled AS "Filled",
                                           fills AS "Fills",
+                                          threshold AS "Threshold",
                                           saved_at AS "SavedAt"
                                    FROM order_book_open_walls
                                    """;
@@ -87,6 +93,7 @@ internal static class OrderBookWallRepositoryQueries
             Filled = walls.Select(wall => wall.Filled).ToArray(),
             Cancelled = walls.Select(wall => wall.Cancelled).ToArray(),
             Fills = walls.Select(wall => wall.Fills).ToArray(),
+            Thresholds = walls.Select(wall => wall.Threshold).ToArray(),
             SavedAt = savedAt.ToUniversalTime()
         };
 

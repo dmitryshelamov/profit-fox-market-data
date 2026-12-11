@@ -22,6 +22,7 @@ public sealed class CreateOrderBookOpenWallsTableMigration : Migration
                 filled numeric NOT NULL,
                 cancelled numeric NOT NULL,
                 fills integer NOT NULL,
+                threshold numeric NOT NULL,
                 saved_at timestamp with time zone NOT NULL,
                 CONSTRAINT order_book_open_walls_pk PRIMARY KEY (instrument_id, started_at, side, price),
                 CONSTRAINT order_book_open_walls_instrument_id_fk FOREIGN KEY (instrument_id) REFERENCES instruments (id)

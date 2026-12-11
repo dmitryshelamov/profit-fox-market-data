@@ -21,5 +21,7 @@ internal sealed record StoredWallDb
 
     public int Fills { get; init; }
 
+    public decimal Threshold { get; init; }
+
     public DateTimeOffset SavedAt { get; init; }
 }

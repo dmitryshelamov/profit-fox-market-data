@@ -24,16 +24,17 @@ internal static class GetOrderBookWallsQueries
                                            placed AS "Placed",
                                            remaining AS "Remaining",
                                            filled AS "Filled",
-                                           fills AS "Fills"
+                                           fills AS "Fills",
+                                           threshold AS "Threshold"
                                     FROM (
-                                        SELECT side, price, started_at, ended_at, "end", placed, remaining, filled, fills
+                                        SELECT side, price, started_at, ended_at, "end", placed, remaining, filled, fills, threshold
                                         FROM order_book_walls
                                         WHERE instrument_id = @InstrumentId
                                           AND started_at >= @Oldest
                                           AND started_at < @To
                                           AND (ended_at IS NULL OR ended_at >= @From)
                                         UNION ALL
-                                        SELECT side, price, started_at, NULL, NULL, placed, remaining, filled, fills
+                                        SELECT side, price, started_at, NULL, NULL, placed, remaining, filled, fills, threshold
                                         FROM order_book_open_walls
                                         WHERE instrument_id = @InstrumentId AND started_at < @Oldest
                                     ) AS w
