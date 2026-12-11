@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 using ProfitFox.MarketData.Application.Contracts.OrderBooks;
+using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Queries;
 using ProfitFox.MarketData.Application.Queries.Candles;
 using ProfitFox.MarketData.Application.Queries.OrderBooks;
@@ -20,16 +21,28 @@ public sealed class OrderBookController(ISender sender) : ControllerBase
     ///     reach of a side the book does not show whole, and in <c>bands</c> the depth of each side 0.25, 0.5, 1, 2 and 5 % from the mid, in
     ///     the quote asset; null for a band wider than the reach of its side. <c>wallThreshold</c> is what a level must be worth to become a
     ///     wall, null for the first hour of samples, and <c>walls</c> the walls that stand, from the farthest ask to the farthest bid, as
-    ///     the history of walls tells them. Only the perpetual contracts of Bybit quoted in USDT have a book now; no exchange is asked. A
-    ///     book that is not collected, or any other instrument, gives a <c>time</c> and values of null, no bands and no walls. An
-    ///     instrument the catalog does not have is a 404.
+    ///     the history of walls tells them. The perpetual contracts of Bybit quoted in USDT have a book now without asking the exchange. A
+    ///     spot pair of Bybit has one from a snapshot of 1000 levels a side Bybit gives on request, with the time Bybit took it, no threshold
+    ///     and no walls; a snapshot serves five seconds, and a pair Bybit does not answer for is a 502. A book that is not collected, or any
+    ///     other instrument, gives a <c>time</c> and values of null, no bands and no walls. An instrument the catalog does not have is a 404.
     /// </summary>
     [HttpGet]
     [ProducesResponseType<OrderBookInternal>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
     public async Task<IActionResult> Get(Guid instrumentId, CancellationToken cancellationToken)
     {
-        OrderBookInternal book = await sender.Send(new GetOrderBookQuery(instrumentId), cancellationToken);
+        OrderBookInternal book;
+
+        try
+        {
+            book = await sender.Send(new GetOrderBookQuery(instrumentId), cancellationToken);
+        }
+        catch (Exception exception) when (exception is TransientExchangeException or HttpRequestException)
+        {
+            // Only the book of a spot pair asks Bybit: one it did not give is a failure of the exchange, not of the service.
+            return Problem(exception.Message, statusCode: StatusCodes.Status502BadGateway);
+        }
 
         return Ok(book);
     }

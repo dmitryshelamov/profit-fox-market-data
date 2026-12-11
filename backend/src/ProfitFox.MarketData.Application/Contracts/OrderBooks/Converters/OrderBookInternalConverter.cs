@@ -13,6 +13,14 @@ public static class OrderBookInternalConverter
         return book.Sample.ToInternal(book.WallThreshold, [.. book.Walls.OrderByDescending(wall => wall.Price).Select(wall => wall.ToInternal())]);
     }
 
+    /// <summary>
+    ///     The book of now from a sample of a book that is not collected, as a snapshot of a spot pair: it has no walls.
+    /// </summary>
+    public static OrderBookInternal ToInternal(this OrderBookSample sample)
+    {
+        return sample.ToInternal(wallThreshold: null, []);
+    }
+
     private static OrderBookInternal ToInternal(this OrderBookSample sample, decimal? wallThreshold, IReadOnlyList<WallInternal> walls)
     {
         return new OrderBookInternal(
