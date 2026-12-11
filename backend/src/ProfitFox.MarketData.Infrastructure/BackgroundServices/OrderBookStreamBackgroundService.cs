@@ -379,6 +379,14 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
+    /// <summary>
+    ///     The whole second of UTC to sample at after <paramref name="now" />, and after <paramref name="last" />, the second sampled last.
+    /// </summary>
+    internal static DateTimeOffset NextSecond(DateTimeOffset now, DateTimeOffset? last)
+    {
+        return new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero).Add(Second);
+    }
+
     // A pass over the books at every whole second, and the subscriptions of the crossed ones made again after it.
     private async Task SampleAsync(CancellationToken stoppingToken)
     {

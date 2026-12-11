@@ -829,6 +829,20 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public void A_pass_that_wakes_a_little_before_its_second_does_not_sample_that_second_again()
+    {
+        DateTimeOffset early = Minute.AddMilliseconds(-0.4);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(OrderBookStreamBackgroundService.NextSecond(early, last: null), Is.EqualTo(Minute));
+            Assert.That(OrderBookStreamBackgroundService.NextSecond(early, Minute), Is.EqualTo(Minute.AddSeconds(1)));
+            Assert.That(OrderBookStreamBackgroundService.NextSecond(Minute.AddMilliseconds(3), Minute), Is.EqualTo(Minute.AddSeconds(1)));
+            Assert.That(OrderBookStreamBackgroundService.NextSecond(Minute.AddSeconds(2.3), Minute), Is.EqualTo(Minute.AddSeconds(3)));
+        });
+    }
+
+    [Test]
     public async Task A_quiet_book_stays_collected_and_is_sampled_every_second()
     {
         BybitHas(Btc);
