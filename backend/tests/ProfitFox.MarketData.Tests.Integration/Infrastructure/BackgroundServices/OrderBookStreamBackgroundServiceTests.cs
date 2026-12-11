@@ -1,0 +1,507 @@
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+
+using MediatR;
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
+using Microsoft.Extensions.Options;
+
+using NSubstitute;
+
+using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
+using ProfitFox.MarketData.Application.Exceptions;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Queries.Instruments;
+using ProfitFox.MarketData.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
+using ProfitFox.MarketData.Infrastructure;
+using ProfitFox.MarketData.Infrastructure.BackgroundServices;
+using ProfitFox.MarketData.Tests.Integration.Time;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
+
+namespace ProfitFox.MarketData.Tests.Integration.Infrastructure.BackgroundServices;
+
+[TestFixture]
+public class OrderBookStreamBackgroundServiceTests
+{
+    [SetUp]
+    public void SetUp()
+    {
+        _stream = new StreamStub();
+        _time = new WatchedTimeProvider(Start);
+        _waits = [];
+        _samples = new ConcurrentQueue<(Guid, OrderBookSample)>();
+        _sender = Substitute.For<ISender>();
+        BybitHas(Btc, Eth);
+    }
+
+    [TearDown]
+    public async Task TearDown()
+    {
+        if (_service is not null)
+        {
+            await _service.StopAsync(CancellationToken.None);
+            _service.Dispose();
+        }
+
+        if (_services is not null)
+        {
+            await _services.DisposeAsync();
+        }
+    }
+
+    // The first pass over the books is at 09:00:00, a second after the start.
+    private static readonly DateTimeOffset Start = new DateTimeOffset(year: 2026, month: 12, day: 11, hour: 8, minute: 59, second: 59, TimeSpan.Zero);
+
+    private static readonly DateTimeOffset Minute = Start.AddSeconds(1);
+
+    private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(60);
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
+
+    private static readonly Instrument Btc = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear());
+
+    private static readonly Instrument Eth = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("ETH"));
+
+    private static readonly Instrument Sol = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("SOL"));
+
+    private static readonly Instrument BtcSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot());
+
+    private static readonly Instrument BtcPerp = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateUsdcPerpetual());
+
+    private static readonly Instrument BtcFutures = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateFutures());
+
+    private static readonly Instrument Delisted = Delist(InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("LUNA")));
+
+    private StreamStub _stream = null!;
+    private WatchedTimeProvider _time = null!;
+    private List<TimeSpan> _waits = null!;
+    private ConcurrentQueue<(Guid InstrumentId, OrderBookSample Sample)> _samples = null!;
+    private DateTimeOffset _refreshDue;
+    private ISender _sender = null!;
+    private IConfigurationRoot _configuration = null!;
+    private ServiceProvider? _services;
+    private OrderBookStreamBackgroundService? _service;
+
+    // The settings as the app binds them; the sender is the last ISender registered, so it wins over the one of MediatR. The first
+    // read of the catalog is over when this returns.
+    private async Task StartAsync(bool bybit = true, int depth = 1000)
+    {
+        _configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["OrderBookStream:RefreshSeconds"] = "60",
+                    ["OrderBookStream:Depth"] = depth.ToString(),
+                    ["OrderBookStream:Bybit:Enabled"] = bybit.ToString()
+                })
+            .Build();
+        _services = Services(_configuration);
+        _service = ActivatorUtilities.CreateInstance<OrderBookStreamBackgroundService>(_services);
+        _service.Sampled += (instrumentId, sample) => _samples.Enqueue((instrumentId, sample));
+
+        await _service.StartAsync(CancellationToken.None);
+        await WaitStartedAsync(Refresh);
+        await WaitStartedAsync(Second);
+        _refreshDue = Start + Refresh;
+    }
+
+    private ServiceProvider Services(IConfiguration configuration)
+    {
+        return new ServiceCollection()
+            .AddFakeLogging()
+            .AddMetrics()
+            .AddInfrastructure(configuration)
+            .AddSingleton(_sender)
+            .AddSingleton<TimeProvider>(_time)
+            .AddSingleton<IBybitOrderBookStreamClient>(_stream)
+            .BuildServiceProvider();
+    }
+
+    // Like a save of appsettings.json: the value changes and the configuration tells its readers.
+    private void Change(string key, string value)
+    {
+        _configuration[key] = value;
+        _configuration.Reload();
+    }
+
+    private void BybitHas(params Instrument[] instruments)
+    {
+        _sender.Send(new GetInstrumentsQuery(Exchange.Bybit), Arg.Any<CancellationToken>())
+            .Returns([.. instruments.Select(instrument => instrument.ToInternal())]);
+    }
+
+    // Waits until the service starts a wait of this length; the waits of other lengths it started meanwhile are kept for their turn.
+    private async Task WaitStartedAsync(TimeSpan length)
+    {
+        while (!_waits.Remove(length))
+        {
+            _waits.Add(await _time.NextWaitAsync());
+        }
+    }
+
+    // Lets the seconds pass one at a time and returns once the pass over the books of each is over, and the read of the catalog when
+    // one was due.
+    private async Task PassSecondsAsync(int count = 1)
+    {
+        for (var second = 0; second < count; second++)
+        {
+            _time.Advance(Second);
+            await WaitStartedAsync(Second);
+
+            if (_time.GetUtcNow() >= _refreshDue)
+            {
+                await WaitStartedAsync(Refresh);
+                _refreshDue = _time.GetUtcNow() + Refresh;
+            }
+        }
+    }
+
+    // The times of the samples of the instrument so far.
+    private List<DateTimeOffset> SampledAt(Instrument instrument)
+    {
+        return [.. _samples.Where(sample => sample.InstrumentId == instrument.Id).Select(sample => sample.Sample.Time)];
+    }
+
+    private static List<DateTimeOffset> Seconds(DateTimeOffset from, int count)
+    {
+        return [.. Enumerable.Range(start: 0, count).Select(second => from.AddSeconds(second))];
+    }
+
+    private void Snapshot(Subscription subscription, string symbol, decimal bid = 99.9m, decimal ask = 100.1m)
+    {
+        subscription.Updated(
+            new BybitOrderBookUpdate(symbol, IsSnapshot: true, _time.GetUtcNow(), [new OrderBookLevel(bid, size: 10m)], [new OrderBookLevel(ask, size: 4m)]));
+    }
+
+    private void Change(Subscription subscription, string symbol, OrderBookLevel[] bids, OrderBookLevel[] asks)
+    {
+        subscription.Updated(new BybitOrderBookUpdate(symbol, IsSnapshot: false, _time.GetUtcNow(), bids, asks));
+    }
+
+    private IReadOnlyList<FakeLogRecord> Logged(LogLevel level)
+    {
+        return [.. _services!.GetFakeLogCollector().GetSnapshot().Where(record => record.Level == level)];
+    }
+
+    private static Instrument Delist(Instrument instrument)
+    {
+        instrument.Delist(Start.AddDays(-1));
+
+        return instrument;
+    }
+
+    /// <summary>
+    ///     The stream of Bybit for a test: it records every subscription with the listeners it was made with and takes it, unless the
+    ///     test had it refuse the next one.
+    /// </summary>
+    private sealed class StreamStub : IBybitOrderBookStreamClient
+    {
+        private readonly Channel<Subscription> _subscriptions = Channel.CreateUnbounded<Subscription>();
+
+        /// <summary>
+        ///     Bybit refuses the next subscription.
+        /// </summary>
+        public bool RefusesNext { get; set; }
+
+        public Task<IBybitOrderBookSubscription> SubscribeAsync(
+            int depth,
+            IReadOnlyCollection<string> symbols,
+            Action<BybitOrderBookUpdate> updated,
+            Action<IReadOnlyCollection<string>> lost,
+            Action<IReadOnlyCollection<string>> restored,
+            CancellationToken cancellationToken)
+        {
+            if (RefusesNext)
+            {
+                RefusesNext = false;
+
+                return Task.FromException<IBybitOrderBookSubscription>(new TransientExchangeException("Bybit did not take the subscription."));
+            }
+
+            var subscription = new Subscription(depth, [.. symbols], updated, lost, restored);
+            _subscriptions.Writer.TryWrite(subscription);
+
+            return Task.FromResult<IBybitOrderBookSubscription>(subscription);
+        }
+
+        public async Task<Subscription> NextAsync()
+        {
+            return await _subscriptions.Reader.ReadAsync().AsTask().WaitAsync(Patience);
+        }
+
+        public bool HasNext()
+        {
+            return _subscriptions.Reader.TryPeek(out _);
+        }
+    }
+
+    /// <summary>
+    ///     A subscription the stub took: a resubscription of a symbol tells it lost, as the client does, and is recorded.
+    /// </summary>
+    private sealed class Subscription(
+        int depth,
+        string[] symbols,
+        Action<BybitOrderBookUpdate> updated,
+        Action<IReadOnlyCollection<string>> lost,
+        Action<IReadOnlyCollection<string>> restored) : IBybitOrderBookSubscription
+    {
+        public int Depth { get; } = depth;
+
+        public Action<BybitOrderBookUpdate> Updated { get; } = updated;
+
+        public Action<IReadOnlyCollection<string>> Lost { get; } = lost;
+
+        public Action<IReadOnlyCollection<string>> Restored { get; } = restored;
+
+        public ConcurrentQueue<string> Resubscribed { get; } = new ConcurrentQueue<string>();
+
+        public bool Ended { get; private set; }
+
+        public IReadOnlyCollection<string> Symbols { get; } = symbols;
+
+        public ValueTask DisposeAsync()
+        {
+            Ended = true;
+
+            return ValueTask.CompletedTask;
+        }
+
+        public Task ResubscribeAsync(string symbol, CancellationToken cancellationToken)
+        {
+            Lost([symbol]);
+            Resubscribed.Enqueue(symbol);
+
+            return Task.CompletedTask;
+        }
+    }
+
+    [Test]
+    public async Task A_book_crossed_on_two_samples_in_a_row_is_logged_and_resubscribed_and_sampled_again_after_its_new_snapshot()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT", bid: 100.0m, ask: 100.1m);
+        await PassSecondsAsync();
+
+        Change(subscription, "BTCUSDT", [new OrderBookLevel(price: 100.2m, size: 3m)], []);
+        await PassSecondsAsync(count: 3);
+        string[] resubscribed = [.. subscription.Resubscribed];
+        Snapshot(subscription, "BTCUSDT", bid: 100.0m, ask: 100.1m);
+        await PassSecondsAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(resubscribed, Is.EqualTo(new[] { "BTCUSDT" }));
+            Assert.That(Logged(LogLevel.Warning).Select(record => record.Message), Has.Some.Contains("BTCUSDT"));
+            Assert.That(SampledAt(Btc), Is.EqualTo(new[] { Minute, Minute.AddSeconds(4) }));
+        });
+    }
+
+    [Test]
+    public async Task A_book_is_sampled_at_every_whole_second_it_is_collected_sixty_times_a_minute()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+
+        await PassSecondsAsync(count: 60);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 60)));
+            Assert.That(_samples.Select(sample => sample.Sample.Mid), Is.All.EqualTo(100m));
+        });
+    }
+
+    [Test]
+    public async Task A_book_not_collected_for_twenty_seconds_gives_forty_samples_in_its_minute()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        await PassSecondsAsync(count: 10);
+
+        subscription.Lost(["BTCUSDT"]);
+        await PassSecondsAsync(count: 20);
+        Snapshot(subscription, "BTCUSDT");
+        await PassSecondsAsync(count: 30);
+
+        Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 10).Concat(Seconds(Minute.AddSeconds(30), count: 30))));
+    }
+
+    [Test]
+    public async Task A_book_with_no_sell_order_gives_no_sample()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        subscription.Updated(
+            new BybitOrderBookUpdate("BTCUSDT", IsSnapshot: true, _time.GetUtcNow(), [new OrderBookLevel(price: 99.9m, size: 10m)], []));
+
+        await PassSecondsAsync(count: 3);
+
+        Assert.That(_samples, Is.Empty);
+    }
+
+    [Test]
+    public async Task A_broken_connection_leaves_its_books_not_collected_each_until_its_own_snapshot()
+    {
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        Snapshot(subscription, "ETHUSDT");
+        await PassSecondsAsync(count: 35);
+
+        // Lost at 09:00:34, after its pass; the snapshot of BTCUSDT comes at 09:00:49, before the pass of 09:00:50.
+        subscription.Lost(["BTCUSDT", "ETHUSDT"]);
+        await PassSecondsAsync(count: 15);
+        subscription.Restored(["BTCUSDT", "ETHUSDT"]);
+        Snapshot(subscription, "BTCUSDT");
+        await PassSecondsAsync(count: 10);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 35).Concat(Seconds(Minute.AddSeconds(50), count: 10))));
+            Assert.That(SampledAt(Eth), Is.EqualTo(Seconds(Minute, count: 35)));
+        });
+    }
+
+    [Test]
+    public async Task A_change_of_the_depth_resubscribes_every_contract_at_the_next_read_of_the_catalog()
+    {
+        await StartAsync();
+        Subscription first = await _stream.NextAsync();
+
+        Change("OrderBookStream:Depth", "200");
+        await PassSecondsAsync(count: 60);
+        Subscription second = await _stream.NextAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.Ended, Is.True);
+            Assert.That(second.Depth, Is.EqualTo(200));
+            Assert.That(second.Symbols, Is.EquivalentTo(new[] { "BTCUSDT", "ETHUSDT" }));
+        });
+    }
+
+    [Test]
+    public async Task A_collection_that_is_off_subscribes_to_nothing_and_samples_nothing()
+    {
+        await StartAsync(bybit: false);
+
+        await PassSecondsAsync(count: 61);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_stream.HasNext(), Is.False);
+            Assert.That(_samples, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_collection_turned_off_ends_its_subscriptions_and_samples_nothing_from_the_next_read_of_the_catalog()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+
+        Change("OrderBookStream:Bybit:Enabled", "False");
+        await PassSecondsAsync(count: 60);
+        bool ended = subscription.Ended;
+        Change(subscription, "BTCUSDT", [new OrderBookLevel(price: 99.8m, size: 1m)], []);
+        await PassSecondsAsync(count: 5);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ended, Is.True);
+            // The pass of 09:00:59 runs at the same moment as the read of the catalog, before or after it.
+            Assert.That(SampledAt(Btc).Take(59), Is.EqualTo(Seconds(Minute, count: 59)));
+            Assert.That(SampledAt(Btc), Has.All.LessThan(Minute.AddMinutes(1)));
+        });
+    }
+
+    [Test]
+    public async Task A_contract_Bybit_did_not_take_is_logged_and_subscribed_to_at_the_next_read_of_the_catalog()
+    {
+        BybitHas(Btc);
+        _stream.RefusesNext = true;
+        await StartAsync();
+
+        bool subscribedBeforeTheRead = _stream.HasNext();
+        await PassSecondsAsync(count: 60);
+        Subscription subscription = await _stream.NextAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Logged(LogLevel.Error), Is.Not.Empty);
+            Assert.That(subscribedBeforeTheRead, Is.False);
+            Assert.That(subscription.Symbols, Is.EqualTo(new[] { "BTCUSDT" }));
+        });
+    }
+
+    [Test]
+    public async Task A_contract_listed_since_is_the_only_one_subscribed_to_at_the_next_read_of_the_catalog()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        await _stream.NextAsync();
+
+        BybitHas(Btc, Sol);
+        await PassSecondsAsync(count: 60);
+        Subscription subscription = await _stream.NextAsync();
+
+        Assert.That(subscription.Symbols, Is.EqualTo(new[] { "SOLUSDT" }));
+    }
+
+    [Test]
+    public void A_depth_Bybit_does_not_stream_stops_the_app()
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["OrderBookStream:Depth"] = "500" })
+            .Build();
+        using ServiceProvider services = Services(configuration);
+
+        Assert.Throws<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<OrderBookStreamSettings>>().Value);
+    }
+
+    [Test]
+    public async Task A_quiet_book_stays_collected_and_is_sampled_every_second()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+
+        await PassSecondsAsync(count: 180);
+
+        Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 180)));
+    }
+
+    [Test]
+    public async Task Only_the_perpetual_contracts_quoted_in_USDT_that_are_listed_are_subscribed_to_at_the_depth_of_the_settings()
+    {
+        BybitHas(Btc, BtcSpot, BtcPerp, BtcFutures, Delisted);
+        await StartAsync();
+
+        Subscription subscription = await _stream.NextAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(subscription.Depth, Is.EqualTo(1000));
+            Assert.That(subscription.Symbols, Is.EqualTo(new[] { "BTCUSDT" }));
+            Assert.That(_stream.HasNext(), Is.False);
+        });
+    }
+}

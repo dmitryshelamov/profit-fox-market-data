@@ -113,6 +113,11 @@ internal static class BackgroundServicesRegistrar
             .ValidateOnStart();
         services.AddHostedService<LiquidationStreamBackgroundService>();
 
+        services.AddOptions<OrderBookStreamSettings>()
+            .Bind(configuration.GetSection(OrderBookStreamSettings.Section))
+            .ValidateOnStart();
+        services.AddHostedService<OrderBookStreamBackgroundService>();
+
         services.AddOptions<LongShortRatioSyncSettings>()
             .Bind(configuration.GetSection(LongShortRatioSyncSettings.Section))
             .Validate(sync => sync.HistoryDays > 0, "LongShortRatioSync:HistoryDays must be above zero.")

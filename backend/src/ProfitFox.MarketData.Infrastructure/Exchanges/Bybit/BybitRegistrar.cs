@@ -7,6 +7,7 @@ using ProfitFox.MarketData.Application.Ports.Instruments;
 using ProfitFox.MarketData.Application.Ports.Liquidations;
 using ProfitFox.MarketData.Application.Ports.LongShortRatio;
 using ProfitFox.MarketData.Application.Ports.OpenInterest;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Application.Ports.Tickers;
 
 namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
@@ -48,6 +49,7 @@ internal static class BybitRegistrar
         services.AddScoped<IBybitLongShortRatioClient, BybitLongShortRatioClient>();
         services.AddSingleton<IBybitCandleStreamClient, BybitCandleStreamClient>();
         services.AddSingleton<IBybitLiquidationStreamClient, BybitLiquidationStreamClient>();
+        services.AddSingleton<IBybitOrderBookStreamClient, BybitOrderBookStreamClient>();
         services.AddHttpClient<IBybitTradeArchiveClient, BybitTradeArchiveClient>(http => http.BaseAddress = TradeArchiveAddress);
     }
 }

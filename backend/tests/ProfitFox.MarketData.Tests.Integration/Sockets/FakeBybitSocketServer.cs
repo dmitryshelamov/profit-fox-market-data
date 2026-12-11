@@ -136,6 +136,52 @@ internal sealed class FakeBybitSocketServer : IAsyncDisposable
     }
 
     /// <summary>
+    ///     Pushes a whole message, as <see cref="OrderBook" /> builds one, to every client subscribed to its topic on <paramref name="path" />.
+    /// </summary>
+    public async Task PushMessageAsync(string path, JsonObject message)
+    {
+        string topic = message["topic"]!.GetValue<string>();
+        string text = message.ToJsonString();
+
+        foreach (Connection connection in _connections.Values.Where(connection => connection.Path == path && connection.Topics.ContainsKey(topic)))
+        {
+            await connection.SendAsync(text);
+        }
+    }
+
+    /// <summary>
+    ///     A message of the topic <c>orderbook.{depth}.{symbol}</c> as Bybit sends it: the whole book when <paramref name="snapshot" />,
+    ///     a change of it otherwise, where a level of size zero takes its price out. Bybit stamps it with the time it sent it and the time
+    ///     its matching engine made it, a little earlier.
+    /// </summary>
+    public static JsonObject OrderBook(
+        int depth,
+        string symbol,
+        bool snapshot,
+        DateTimeOffset time,
+        (decimal Price, decimal Size)[] bids,
+        (decimal Price, decimal Size)[] asks,
+        long updateId = 1,
+        long sequence = 1)
+    {
+        return new JsonObject
+        {
+            ["topic"] = $"orderbook.{depth}.{symbol}",
+            ["type"] = snapshot ? "snapshot" : "delta",
+            ["ts"] = time.ToUnixTimeMilliseconds(),
+            ["data"] = new JsonObject
+            {
+                ["s"] = symbol,
+                ["b"] = Levels(bids),
+                ["a"] = Levels(asks),
+                ["u"] = updateId,
+                ["seq"] = sequence
+            },
+            ["cts"] = time.ToUnixTimeMilliseconds() - 2
+        };
+    }
+
+    /// <summary>
     ///     A candle of the topic <c>kline.1</c>; <paramref name="confirm" /> when its minute closed.
     /// </summary>
     public static JsonObject Kline(
@@ -197,6 +243,11 @@ internal sealed class FakeBybitSocketServer : IAsyncDisposable
             ["v"] = Text(size),
             ["p"] = Text(price)
         };
+    }
+
+    private static JsonArray Levels((decimal Price, decimal Size)[] levels)
+    {
+        return new JsonArray([.. levels.Select(level => (JsonNode)new JsonArray(Text(level.Price), Text(level.Size)))]);
     }
 
     private static string Text(decimal value)
