@@ -14,12 +14,15 @@ using NSubstitute;
 using NSubstitute.Core;
 
 using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMinutes;
+using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookWalls;
 using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Application.Queries.Instruments;
+using ProfitFox.MarketData.Application.Queries.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Domain.Entities.OrderBooks.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 using ProfitFox.MarketData.Infrastructure;
@@ -27,6 +30,7 @@ using ProfitFox.MarketData.Infrastructure.BackgroundServices;
 using ProfitFox.MarketData.Tests.Integration.Time;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.OrderBooks;
 
 using IMeterFactory = System.Diagnostics.Metrics.IMeterFactory;
 
@@ -43,11 +47,15 @@ public class OrderBookStreamBackgroundServiceTests
         _waits = [];
         _samples = new ConcurrentQueue<(Guid, OrderBookSample)>();
         _saved = Channel.CreateUnbounded<SaveOrderBookMinutesCommand>();
+        _savedWalls = Channel.CreateUnbounded<SaveOrderBookWallsCommand>();
+        _stored = [];
         _sender = Substitute.For<ISender>();
         BybitHas(Btc, Eth);
+        _sender.Send(Arg.Any<GetOpenOrderBookWallsQuery>(), Arg.Any<CancellationToken>()).Returns(_ => _stored);
 
-        // Every save of minutes is recorded.
+        // Every save of minutes and of walls is recorded.
         _sender.Send(Arg.Any<SaveOrderBookMinutesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
+        _sender.Send(Arg.Any<SaveOrderBookWallsCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
     }
 
     [TearDown]
@@ -99,6 +107,8 @@ public class OrderBookStreamBackgroundServiceTests
     private DateTimeOffset _refreshDue;
     private DateTimeOffset _saveDue;
     private Channel<SaveOrderBookMinutesCommand> _saved = null!;
+    private Channel<SaveOrderBookWallsCommand> _savedWalls = null!;
+    private IReadOnlyList<StoredWall> _stored = null!;
     private ISender _sender = null!;
     private IConfigurationRoot _configuration = null!;
     private ServiceProvider? _services;
@@ -193,7 +203,78 @@ public class OrderBookStreamBackgroundServiceTests
             _saved.Writer.TryWrite(command);
         }
 
+        if (call[0] is SaveOrderBookWallsCommand walls)
+        {
+            _savedWalls.Writer.TryWrite(walls);
+        }
+
         return Task.CompletedTask;
+    }
+
+    // The saves of walls sent since the last time, the walls of each.
+    private List<IReadOnlyCollection<Wall>> TakeSavedWalls()
+    {
+        var saved = new List<IReadOnlyCollection<Wall>>();
+
+        while (_savedWalls.Reader.TryRead(out SaveOrderBookWallsCommand? command))
+        {
+            saved.Add(command.Walls);
+        }
+
+        return saved;
+    }
+
+    private async Task PassUntilAsync(DateTimeOffset time)
+    {
+        while (_time.GetUtcNow() < time)
+        {
+            await PassSecondsAsync();
+        }
+    }
+
+    // A calm book of BTCUSDT: 150 buy orders from 99.95 down and 150 sell orders from 100.05 up, 10 each, about 300 000 in all, so no
+    // level is worth the threshold of about 3000; with a wall, the buy orders of 99.50 hold 100.
+    private void Calm(Subscription subscription, bool wall = false)
+    {
+        subscription.Updated(
+            new BybitOrderBookUpdate(
+                "BTCUSDT",
+                IsSnapshot: true,
+                _time.GetUtcNow(),
+                [.. Enumerable.Range(start: 0, count: 150).Select(level => new OrderBookLevel(99.95m - level * 0.01m, wall && level == 45 ? 100m : 10m))],
+                [.. Enumerable.Range(start: 0, count: 150).Select(level => new OrderBookLevel(100.05m + level * 0.01m, size: 10m))]));
+    }
+
+    private void Bid(Subscription subscription, decimal price, decimal size)
+    {
+        Change(subscription, "BTCUSDT", [new OrderBookLevel(price, size)], []);
+    }
+
+    private void Trade(decimal price, decimal size, bool takerIsBuyer)
+    {
+        _services!.GetRequiredService<IBybitLinearTradeListener>().Traded(new BybitLinearTrade("BTCUSDT", _time.GetUtcNow(), price, size, takerIsBuyer));
+    }
+
+    // The calm book from the start, its threshold there at 09:00:59, and the buy orders of 99.50 with 100 from 09:01:00 on: a wall from
+    // 09:02:00, which goes to storage with the save of 09:06:04.
+    private async Task<Subscription> WallAt9950Async()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Calm(subscription);
+        await PassUntilAsync(Minute.AddSeconds(59));
+        Bid(subscription, price: 99.50m, size: 100m);
+        await PassUntilAsync(Minute.AddMinutes(2));
+
+        return subscription;
+    }
+
+    private static StoredWall StoredAt9950(Instrument instrument)
+    {
+        return new StoredWall(
+            WallGenerator.Generate(instrument.Id, Minute.AddDays(-1), OrderBookSide.Bid, price: 99.50m, placed: 150m, remaining: 100m, traded: 20m, fills: 3),
+            Start.AddMinutes(-2));
     }
 
     // The saves of minutes sent since the last time, the minutes of each.
@@ -630,6 +711,20 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_level_that_stood_before_a_start_and_was_not_stored_makes_a_wall_with_a_new_start()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Calm(subscription, wall: true);
+
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddSeconds(59)));
+    }
+
+    [Test]
     public async Task A_minute_is_saved_after_its_end_with_its_samples_and_the_mean_of_each_value_over_them()
     {
         BybitHas(Btc);
@@ -711,6 +806,204 @@ public class OrderBookStreamBackgroundServiceTests
             Assert.That(failed, Has.Count.EqualTo(1));
             Assert.That(again, Has.Count.EqualTo(1));
             Assert.That(again[0], Is.EqualTo(failed[0]));
+        });
+    }
+
+    [Test]
+    public async Task A_save_of_walls_that_fails_is_sent_again_with_the_walls_as_they_are_now()
+    {
+        _sender.Send(Arg.Any<SaveOrderBookWallsCommand>(), Arg.Any<CancellationToken>())
+            .Returns(
+                call =>
+                {
+                    Saved(call);
+
+                    return Task.FromException(new InvalidOperationException("Storage is down."));
+                },
+                Saved);
+        await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        List<IReadOnlyCollection<Wall>> failed = TakeSavedWalls();
+
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(9));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed.SelectMany(walls => walls).Single().Fills, Is.Zero);
+            Assert.That(TakeSavedWalls().SelectMany(walls => walls).Single().Fills, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task A_trade_at_the_price_of_a_wall_against_it_counts_for_it_and_any_other_does_not()
+    {
+        await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        TakeSavedWalls();
+
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+        Trade(price: 99.40m, size: 5m, takerIsBuyer: false);
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: true);
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(9));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.Fills, Is.EqualTo(1));
+            Assert.That(wall.Traded, Is.EqualTo(5m));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_stays_while_its_book_is_not_collected_and_goes_on_after_the_rebuild_when_its_level_is_there()
+    {
+        Subscription subscription = await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(3));
+
+        subscription.Lost(["BTCUSDT"]);
+        await PassUntilAsync(Minute.AddMinutes(3).AddSeconds(30));
+        Calm(subscription, wall: true);
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddMinutes(1)));
+            Assert.That(wall.End, Is.Null);
+            Assert.That(wall.Placed, Is.EqualTo(100m));
+            Assert.That(wall.Remaining, Is.EqualTo(100m));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_stored_open_of_a_contract_no_longer_subscribed_to_ends_lost_when_it_was_saved_last()
+    {
+        _stored = [StoredAt9950(Delisted)];
+        BybitHas(Btc, Delisted);
+        await StartAsync();
+
+        await PassUntilAsync(Minute.AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.InstrumentId, Is.EqualTo(Delisted.Id));
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Lost));
+            Assert.That(wall.EndedAt, Is.EqualTo(Start.AddMinutes(-2)));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_stored_open_whose_level_is_gone_after_a_start_ends_lost_when_it_was_saved_last()
+    {
+        _stored = [StoredAt9950(Btc)];
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Calm(subscription);
+
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddDays(-1)));
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Lost));
+            Assert.That(wall.EndedAt, Is.EqualTo(Start.AddMinutes(-2)));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_stored_open_whose_level_is_there_after_a_start_goes_on_with_its_start_and_sums()
+    {
+        _stored = [StoredAt9950(Btc)];
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Calm(subscription, wall: true);
+        await PassUntilAsync(Minute.AddSeconds(59));
+
+        Trade(price: 99.50m, size: 1m, takerIsBuyer: false);
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddDays(-1)));
+            Assert.That(wall.End, Is.Null);
+            Assert.That(wall.Placed, Is.EqualTo(150m));
+            Assert.That(wall.Remaining, Is.EqualTo(100m));
+            Assert.That(wall.Fills, Is.EqualTo(4));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_that_changed_between_two_saves_is_saved_once_with_what_it_is_now()
+    {
+        await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        TakeSavedWalls();
+
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false);
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(9));
+        List<IReadOnlyCollection<Wall>> changed = TakeSavedWalls();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(14));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(changed.SelectMany(walls => walls).Single().Fills, Is.EqualTo(2));
+            Assert.That(TakeSavedWalls(), Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_wall_that_stood_five_minutes_is_saved_with_its_start_and_one_that_ended_sooner_is_not()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Calm(subscription);
+        await PassUntilAsync(Minute.AddSeconds(59));
+        Bid(subscription, price: 99.50m, size: 100m);
+        Bid(subscription, price: 99.40m, size: 100m);
+        await PassUntilAsync(Minute.AddMinutes(2));
+
+        Bid(subscription, price: 99.40m, size: 10m);
+        await PassUntilAsync(Minute.AddMinutes(6));
+        List<IReadOnlyCollection<Wall>> beforeFiveMinutes = TakeSavedWalls();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforeFiveMinutes, Is.Empty);
+            Assert.That(wall.InstrumentId, Is.EqualTo(Btc.Id));
+            Assert.That(wall.Side, Is.EqualTo(OrderBookSide.Bid));
+            Assert.That(wall.Price, Is.EqualTo(99.50m));
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddMinutes(1)));
+            Assert.That(wall.EndedAt, Is.Null);
+        });
+    }
+
+    [Test]
+    public async Task A_wall_whose_level_is_gone_after_the_rebuild_ends_lost_at_the_first_sample()
+    {
+        Subscription subscription = await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(7));
+        TakeSavedWalls();
+
+        subscription.Lost(["BTCUSDT"]);
+        await PassUntilAsync(Minute.AddMinutes(7).AddSeconds(30));
+        Calm(subscription);
+        await PassUntilAsync(Minute.AddMinutes(7).AddSeconds(34));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Lost));
+            Assert.That(wall.EndedAt, Is.EqualTo(Minute.AddMinutes(7).AddSeconds(31)));
         });
     }
 

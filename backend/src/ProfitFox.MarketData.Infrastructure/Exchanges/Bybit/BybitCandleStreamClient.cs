@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.Candles;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 
@@ -24,8 +25,11 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 ///     and the bought part would not agree. The built one is told once a second for the symbols that traded in that second.
 ///     CryptoExchange.Net reconnects and subscribes again.
 /// </summary>
-internal sealed class BybitCandleStreamClient(IBybitSocketClient bybit, TimeProvider time, ILogger<BybitCandleStreamClient> logger)
-    : IBybitCandleStreamClient
+internal sealed class BybitCandleStreamClient(
+    IBybitSocketClient bybit,
+    TimeProvider time,
+    ILogger<BybitCandleStreamClient> logger,
+    IBybitLinearTradeListener? trades = null) : IBybitCandleStreamClient
 {
     // The most topics Bybit takes in one subscribe request of spot; linear uses the same, so both lay out alike.
     private const int BatchSize = 10;

@@ -31,6 +31,26 @@ internal sealed class OrderBookStreamSettings
     public int SaveSeconds { get; init; } = 5;
 
     /// <summary>
+    ///     The share of the median value of the visible book over the last hour a level must be worth to become a wall.
+    /// </summary>
+    public decimal WallShare { get; init; } = 0.01m;
+
+    /// <summary>
+    ///     Seconds a level must stay worth the threshold on every sample to become a wall.
+    /// </summary>
+    public int WallMinSeconds { get; init; } = 60;
+
+    /// <summary>
+    ///     Seconds a wall must stand to go to storage; a wall that ended sooner is seen only in the book of now.
+    /// </summary>
+    public int WallKeepSeconds { get; init; } = 300;
+
+    /// <summary>
+    ///     The open walls a side of a book holds at most; a level past them is logged and becomes no wall.
+    /// </summary>
+    public int MaxWallsPerSide { get; init; } = 50;
+
+    /// <summary>
     ///     Off unless the settings turn it on.
     /// </summary>
     public ExchangeSyncSettings Bybit { get; init; } = new ExchangeSyncSettings();

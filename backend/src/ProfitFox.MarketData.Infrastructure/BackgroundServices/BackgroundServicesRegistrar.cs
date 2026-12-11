@@ -8,6 +8,7 @@ using ProfitFox.MarketData.Application.Contracts.LongShortRatio;
 using ProfitFox.MarketData.Application.Contracts.OpenInterest;
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Feeds;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Infrastructure.Exchanges;
 using ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 
@@ -121,6 +122,8 @@ internal static class BackgroundServicesRegistrar
             .Validate(stream => stream.SaveSeconds > 0, "OrderBookStream:SaveSeconds must be above zero.")
             .ValidateOnStart();
         services.AddSingleton<OrderBookStreamMetrics>();
+        services.AddSingleton<LinearTradeRelay>();
+        services.AddSingleton<IBybitLinearTradeListener>(provider => provider.GetRequiredService<LinearTradeRelay>());
         services.AddHostedService<OrderBookStreamBackgroundService>();
 
         services.AddOptions<LongShortRatioSyncSettings>()
