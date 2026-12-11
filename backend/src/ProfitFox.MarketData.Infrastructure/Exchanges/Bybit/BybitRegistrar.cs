@@ -1,5 +1,11 @@
+using Bybit.Net.Clients;
+using Bybit.Net.Interfaces.Clients;
+using Bybit.Net.Objects.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Funding;
@@ -54,6 +60,13 @@ internal static class BybitRegistrar
         services.AddScoped<IBybitLongShortRatioClient, BybitLongShortRatioClient>();
         services.AddSingleton<IBybitCandleStreamClient, BybitCandleStreamClient>();
         services.AddSingleton<IBybitLiquidationStreamClient, BybitLiquidationStreamClient>();
+        // The books have connections of their own: the client of the sockets puts a new subscription on a connection with room, which
+        // would put the heaviest stream on the connections of the candles.
+        services.AddKeyedSingleton<IBybitSocketClient>(
+            OrderBookSockets,
+            (provider, _) => new BybitSocketClient(
+                Options.Create(new BybitSocketOptions { SocketIndividualSubscriptionCombineTarget = StreamTopicsPerConnection }),
+                provider.GetRequiredService<ILoggerFactory>()));
         services.AddSingleton<IBybitOrderBookStreamClient, BybitOrderBookStreamClient>();
 
         // A singleton, so a book of a pair it gave serves every request for five seconds.

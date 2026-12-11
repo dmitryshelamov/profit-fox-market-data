@@ -4,6 +4,7 @@ using Bybit.Net.Objects.Models.V5;
 using CryptoExchange.Net.Objects;
 using CryptoExchange.Net.Objects.Sockets;
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 using ProfitFox.MarketData.Application.Exceptions;
@@ -14,11 +15,18 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 
 /// <summary>
 ///     The order books of the linear contracts of Bybit from the topic <c>orderbook.{depth}.{symbol}</c> of its public stream: a snapshot
-///     after a subscription, then the changes, 1000 levels a side every 200 ms. CryptoExchange.Net reconnects and subscribes again, and
-///     Bybit then sends a new snapshot; it tells nothing of the time in between.
+///     after a subscription, then the changes, 1000 levels a side every 200 ms; a change with the update id 1, which Bybit sends after its
+///     own service restarted, is a snapshot too. CryptoExchange.Net reconnects and subscribes again, and Bybit then sends a new snapshot;
+///     it tells nothing of the time in between. The books have a client of the sockets of their own, so their connections carry nothing
+///     else.
 /// </summary>
-internal sealed class BybitOrderBookStreamClient(IBybitSocketClient bybit, ILogger<BybitOrderBookStreamClient> logger) : IBybitOrderBookStreamClient
+internal sealed class BybitOrderBookStreamClient(
+    [FromKeyedServices(BybitRegistrar.OrderBookSockets)] IBybitSocketClient bybit,
+    ILogger<BybitOrderBookStreamClient> logger) : IBybitOrderBookStreamClient
 {
+    // A change with this update id comes after the service of Bybit restarted, and holds the whole book.
+    private const long Restarted = 1;
+
     // As the stream of candles lays its topics out; each request has a subscription of its own, which tells of its connection.
     private const int BatchSize = 10;
 
@@ -95,7 +103,7 @@ internal sealed class BybitOrderBookStreamClient(IBybitSocketClient bybit, ILogg
             updated(
                 new BybitOrderBookUpdate(
                     update.Data.Symbol,
-                    update.UpdateType == SocketUpdateType.Snapshot,
+                    update.UpdateType == SocketUpdateType.Snapshot || update.Data.UpdateId == Restarted,
                     new DateTimeOffset(DateTime.SpecifyKind(sent, DateTimeKind.Utc)),
                     Levels(update.Data.Bids),
                     Levels(update.Data.Asks)));

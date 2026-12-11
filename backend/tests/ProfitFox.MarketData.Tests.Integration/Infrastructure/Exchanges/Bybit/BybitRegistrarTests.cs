@@ -3,6 +3,7 @@ using Bybit.Net.Interfaces.Clients;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 
 namespace ProfitFox.MarketData.Tests.Integration.Infrastructure.Exchanges.Bybit;
@@ -22,6 +23,10 @@ public class BybitRegistrarTests
         IBybitSocketClient shared = provider.GetRequiredService<IBybitSocketClient>();
         IBybitSocketClient books = provider.GetRequiredKeyedService<IBybitSocketClient>(BybitRegistrar.OrderBookSockets);
 
-        Assert.That(books, Is.Not.SameAs(shared));
+        Assert.Multiple(() =>
+        {
+            Assert.That(books, Is.Not.SameAs(shared));
+            Assert.That(provider.GetRequiredService<IBybitOrderBookStreamClient>(), Is.InstanceOf<BybitOrderBookStreamClient>());
+        });
     }
 }
