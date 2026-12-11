@@ -20,6 +20,9 @@ public class OrderBookPassTests
 
     private static readonly TimeSpan Budget = TimeSpan.FromMilliseconds(200);
 
+    // The whole pass of the collection must end before the next second starts.
+    private static readonly TimeSpan PassPeriod = TimeSpan.FromSeconds(1);
+
     private static OrderBook Book(int contract)
     {
         var book = OrderBook.Create(Depth);
@@ -49,6 +52,51 @@ public class OrderBookPassTests
         Assert.That(samples, Is.EqualTo(Contracts));
 
         return watch.Elapsed;
+    }
+
+    // The pass of the collection: the sample, the walls and the column of the map of every book, an hour into the collection, so the
+    // threshold is there; one level of every side of each book is a wall.
+    private static TimeSpan PassWithWallsAndMap(OrderBook[] books, OrderBookWalls[] walls, OrderBookMapAccumulator[] maps, DateTimeOffset second)
+    {
+        var watch = Stopwatch.StartNew();
+
+        for (var book = 0; book < books.Length; book++)
+        {
+            OrderBookSample sample = books[book].Sample(second)!;
+            walls[book].Observe(books[book], sample);
+            maps[book].Add(books[book], sample);
+        }
+
+        watch.Stop();
+
+        return watch.Elapsed;
+    }
+
+    [Test]
+    public void A_pass_over_the_books_of_the_whole_market_with_their_walls_and_maps_ends_within_its_second()
+    {
+        var rules = new WallRules(share: 0.01m, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(300), maxPerSide: 50);
+        OrderBook[] books = [.. Enumerable.Range(start: 0, Contracts).Select(Book)];
+        OrderBookWalls[] walls = [.. books.Select(_ => OrderBookWalls.Create(Guid.NewGuid(), rules))];
+        OrderBookMapAccumulator[] maps = [.. books.Select(_ => OrderBookMapAccumulator.Start(Guid.NewGuid(), Second))];
+
+        foreach (OrderBook book in books)
+        {
+            decimal mid = book.Sample(Second)!.Mid;
+            book.Update([new OrderBookLevel(mid * 0.99m, size: 100_000m)], [new OrderBookLevel(mid * 1.01m, size: 100_000m)]);
+        }
+
+        for (var second = 0; second < 3600; second += 60)
+        {
+            PassWithWallsAndMap(books, walls, maps, Second.AddSeconds(second));
+        }
+
+        TimeSpan fastest = Enumerable.Range(start: 1, count: 5)
+            .Select(pass => PassWithWallsAndMap(books, walls, maps, Second.AddHours(1).AddSeconds(pass)))
+            .Min();
+
+        TestContext.Out.WriteLine($"A pass over {Contracts} books of {Depth} levels a side with their walls and maps took {fastest.TotalMilliseconds:F1} ms.");
+        Assert.That(fastest, Is.LessThan(PassPeriod));
     }
 
     [Test]

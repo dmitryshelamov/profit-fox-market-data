@@ -193,13 +193,16 @@ public sealed class OrderBook : AggregateRoot
     public void VisitNear(OrderBookSide side, decimal mid, decimal share, Action<decimal, decimal> visit)
     {
         SortedList<decimal, decimal> levels = Of(side);
-        decimal limit = mid * share;
+
+        // The levels go away from the mid, so the walk ends at the first one past the edge on its side.
+        decimal edge = side == OrderBookSide.Bid ? mid - mid * share : mid + mid * share;
+        int beyond = side == OrderBookSide.Bid ? -1 : 1;
 
         for (var index = 0; index < levels.Count; index++)
         {
             decimal price = levels.GetKeyAtIndex(index);
 
-            if (Math.Abs(price - mid) > limit)
+            if (price.CompareTo(edge) == beyond)
             {
                 return;
             }

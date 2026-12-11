@@ -42,8 +42,12 @@ public sealed class OrderBookMapAccumulator : AggregateRoot
     /// </summary>
     public void Add(OrderBook book, OrderBookSample sample)
     {
-        book.VisitNear(OrderBookSide.Bid, sample.Mid, OrderBookMapGrid.Range, (price, size) => Sum(_bids, price, size));
-        book.VisitNear(OrderBookSide.Ask, sample.Mid, OrderBookMapGrid.Range, (price, size) => Sum(_asks, price, size));
+        var bids = new RowSum(_bids);
+        book.VisitNear(OrderBookSide.Bid, sample.Mid, OrderBookMapGrid.Range, bids.Add);
+        bids.Flush();
+        var asks = new RowSum(_asks);
+        book.VisitNear(OrderBookSide.Ask, sample.Mid, OrderBookMapGrid.Range, asks.Add);
+        asks.Flush();
         Samples++;
     }
 
@@ -63,14 +67,42 @@ public sealed class OrderBookMapAccumulator : AggregateRoot
         return new OrderBookMapColumn(InstrumentId, MapInterval.FiveMinutes, Time, Samples, bidFrom, bids, askFrom, asks);
     }
 
-    private static void Sum(Dictionary<int, double> rows, decimal price, decimal size)
-    {
-        int row = OrderBookMapGrid.Row(price);
-        rows[row] = rows.GetValueOrDefault(row) + (double)(price * size);
-    }
-
     private Dictionary<int, double> Mean(Dictionary<int, double> rows)
     {
         return rows.ToDictionary(row => row.Key, row => row.Value / Samples);
+    }
+
+    // The levels of a side come in the order of their prices, so the levels of a row come one after another: the row is found again only
+    // when a price leaves the one before, and its sum goes to the rows once it is done.
+    private sealed class RowSum(Dictionary<int, double> rows)
+    {
+        private int _row;
+        private double _low = double.MaxValue;
+        private double _high = double.MinValue;
+        private double _sum;
+
+        public void Add(decimal price, decimal size)
+        {
+            double at = (double)price;
+
+            if (at < _low || at >= _high)
+            {
+                Flush();
+                _row = OrderBookMapGrid.Row(price);
+                _low = OrderBookMapGrid.Bottom(_row);
+                _high = OrderBookMapGrid.Bottom(_row + 1);
+            }
+
+            _sum += at * (double)size;
+        }
+
+        public void Flush()
+        {
+            if (_sum != 0)
+            {
+                rows[_row] = rows.GetValueOrDefault(_row) + _sum;
+                _sum = 0;
+            }
+        }
     }
 }
