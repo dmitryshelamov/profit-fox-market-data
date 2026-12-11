@@ -380,23 +380,29 @@ internal sealed class OrderBookStreamBackgroundService(
     }
 
     /// <summary>
-    ///     The whole second of UTC to sample at after <paramref name="now" />, and after <paramref name="last" />, the second sampled last.
+    ///     The whole second of UTC to sample at after <paramref name="now" />, and after <paramref name="last" />, the second sampled last:
+    ///     a timer may wake a little before its moment, and the second it woke for is not sampled twice. A pass that took longer than a
+    ///     second leaves out the seconds it took.
     /// </summary>
     internal static DateTimeOffset NextSecond(DateTimeOffset now, DateTimeOffset? last)
     {
-        return new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero).Add(Second);
+        DateTimeOffset next = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero).Add(Second);
+
+        return last is { } sampled && next <= sampled ? sampled.Add(Second) : next;
     }
 
     // A pass over the books at every whole second, and the subscriptions of the crossed ones made again after it.
     private async Task SampleAsync(CancellationToken stoppingToken)
     {
+        DateTimeOffset? last = null;
+
         while (!stoppingToken.IsCancellationRequested)
         {
-            DateTimeOffset now = time.GetUtcNow();
-            DateTimeOffset second = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero).Add(Second);
+            DateTimeOffset second = NextSecond(time.GetUtcNow(), last);
             await time.DelayUntilAsync(second, stoppingToken);
 
             Pass(second);
+            last = second;
             await ResubscribeCrossedAsync(stoppingToken);
         }
     }
