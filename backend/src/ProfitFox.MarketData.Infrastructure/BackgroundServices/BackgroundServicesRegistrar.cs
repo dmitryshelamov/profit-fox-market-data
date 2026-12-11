@@ -8,6 +8,7 @@ using ProfitFox.MarketData.Application.Contracts.LongShortRatio;
 using ProfitFox.MarketData.Application.Contracts.OpenInterest;
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Feeds;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Infrastructure.Exchanges;
 using ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 
@@ -17,9 +18,10 @@ internal static class BackgroundServicesRegistrar
 {
     /// <summary>
     ///     The background sync of the catalog, the background loading of candles, the stream of closed candles, the filling of buy
-    ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations and the
-    ///     loading of the long/short ratio and the read of the trading schedule with their settings, and the instruments whose whole history they load;
-    ///     an app with a broken section stops at start rather than never working.
+    ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations,
+    ///     the collection of order books and the loading of the long/short ratio and the read of the trading schedule with their
+    ///     settings, and the instruments whose whole history they load; an app with a broken section stops at start rather than never
+    ///     working.
     /// </summary>
     public static void Configure(IConfiguration configuration, IServiceCollection services)
     {
@@ -112,6 +114,23 @@ internal static class BackgroundServicesRegistrar
             .Validate(stream => stream.SaveSeconds > 0, "LiquidationStream:SaveSeconds must be above zero.")
             .ValidateOnStart();
         services.AddHostedService<LiquidationStreamBackgroundService>();
+
+        services.AddOptions<OrderBookStreamSettings>()
+            .Bind(configuration.GetSection(OrderBookStreamSettings.Section))
+            .Validate(stream => OrderBookStreamSettings.Depths.Contains(stream.Depth), "OrderBookStream:Depth must be 200 or 1000.")
+            .Validate(stream => stream.RefreshSeconds > 0, "OrderBookStream:RefreshSeconds must be above zero.")
+            .Validate(stream => stream.SaveSeconds > 0, "OrderBookStream:SaveSeconds must be above zero.")
+            .Validate(stream => stream.WallShare is > 0 and < 1, "OrderBookStream:WallShare must be above zero and below one.")
+            .Validate(stream => stream.WallMinSeconds > 0, "OrderBookStream:WallMinSeconds must be above zero.")
+            .Validate(stream => stream.WallKeepSeconds > 0, "OrderBookStream:WallKeepSeconds must be above zero.")
+            .Validate(stream => stream.MaxWallsPerSide > 0, "OrderBookStream:MaxWallsPerSide must be above zero.")
+            .ValidateOnStart();
+        services.AddSingleton<OrderBookStreamMetrics>();
+        services.AddSingleton<LinearTradeRelay>();
+        services.AddSingleton<LiveOrderBooks>();
+        services.AddSingleton<ILiveOrderBooks>(provider => provider.GetRequiredService<LiveOrderBooks>());
+        services.AddSingleton<IBybitLinearTradeListener>(provider => provider.GetRequiredService<LinearTradeRelay>());
+        services.AddHostedService<OrderBookStreamBackgroundService>();
 
         services.AddOptions<LongShortRatioSyncSettings>()
             .Bind(configuration.GetSection(LongShortRatioSyncSettings.Section))

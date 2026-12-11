@@ -111,6 +111,21 @@ internal static class BybitAnswers
                  """;
     }
 
+    /// <summary>
+    ///     The order book of a pair as Bybit answers <c>GET /v5/market/orderbook</c>: each level as its price and size, the best first, and
+    ///     the time Bybit took the book at.
+    /// </summary>
+    public static string OrderBook(string symbol, DateTimeOffset time, string[][] bids, string[][] asks)
+    {
+        long ts = time.ToUnixTimeMilliseconds();
+        string b = string.Join(",", bids.Select(level => $"[\"{level[0]}\",\"{level[1]}\"]"));
+        string a = string.Join(",", asks.Select(level => $"[\"{level[0]}\",\"{level[1]}\"]"));
+
+        return $$"""
+                 {"retCode":0,"retMsg":"OK","result":{"s":"{{symbol}}","b":[{{b}}],"a":[{{a}}],"ts":{{ts}},"u":1,"seq":1,"cts":{{ts}}},"retExtInfo":{},"time":0}
+                 """;
+    }
+
     public static string Tickers(string category, params string[] tickers)
     {
         return $$"""

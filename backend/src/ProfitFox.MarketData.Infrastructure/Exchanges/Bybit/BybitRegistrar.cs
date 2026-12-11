@@ -1,5 +1,11 @@
+using Bybit.Net.Clients;
+using Bybit.Net.Interfaces.Clients;
+using Bybit.Net.Objects.Options;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Funding;
@@ -7,6 +13,7 @@ using ProfitFox.MarketData.Application.Ports.Instruments;
 using ProfitFox.MarketData.Application.Ports.Liquidations;
 using ProfitFox.MarketData.Application.Ports.LongShortRatio;
 using ProfitFox.MarketData.Application.Ports.OpenInterest;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Application.Ports.Tickers;
 
 namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
@@ -16,6 +23,11 @@ internal static class BybitRegistrar
     // The topics the socket client puts on a connection before it opens another, as profit-fox streams the whole market; Bybit takes
     // about eight times as many by the length of their names.
     private const int StreamTopicsPerConnection = 100;
+
+    /// <summary>
+    ///     The key of the client of the sockets of the order books.
+    /// </summary>
+    public const string OrderBookSockets = "order-books";
 
     private static readonly Uri TradeArchiveAddress = new Uri("https://public.bybit.com/");
 
@@ -48,6 +60,17 @@ internal static class BybitRegistrar
         services.AddScoped<IBybitLongShortRatioClient, BybitLongShortRatioClient>();
         services.AddSingleton<IBybitCandleStreamClient, BybitCandleStreamClient>();
         services.AddSingleton<IBybitLiquidationStreamClient, BybitLiquidationStreamClient>();
+        // The books have connections of their own: the client of the sockets puts a new subscription on a connection with room, which
+        // would put the heaviest stream on the connections of the candles.
+        services.AddKeyedSingleton<IBybitSocketClient>(
+            OrderBookSockets,
+            (provider, _) => new BybitSocketClient(
+                Options.Create(new BybitSocketOptions { SocketIndividualSubscriptionCombineTarget = StreamTopicsPerConnection }),
+                provider.GetRequiredService<ILoggerFactory>()));
+        services.AddSingleton<IBybitOrderBookStreamClient, BybitOrderBookStreamClient>();
+
+        // A singleton, so a book of a pair it gave serves every request for five seconds.
+        services.AddSingleton<IBybitOrderBookClient, BybitOrderBookClient>();
         services.AddHttpClient<IBybitTradeArchiveClient, BybitTradeArchiveClient>(http => http.BaseAddress = TradeArchiveAddress);
     }
 }

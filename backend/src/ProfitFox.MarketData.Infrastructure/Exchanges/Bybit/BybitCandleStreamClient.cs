@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.Candles;
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 
@@ -21,11 +22,15 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 ///     A trade of the last closed minute that comes after its candle is still counted, and the candle is told again once they add up.
 ///     The closed candle is not built from the trades: its open is the close of the minute before, not the first trade. The candle of
 ///     the minute that goes on is built from them. Bybit pushes one too, but never at the moment the trades were summed, so its volume
-///     and the bought part would not agree. The built one is told once a second for the symbols that traded in that second.
-///     CryptoExchange.Net reconnects and subscribes again.
+///     and the bought part would not agree. The built one is told once a second for the symbols that traded in that second. Every trade
+///     of a linear contract is told to the listener of trades too, so the walls of the order books count what was filled without a
+///     second subscription to the trades. CryptoExchange.Net reconnects and subscribes again.
 /// </summary>
-internal sealed class BybitCandleStreamClient(IBybitSocketClient bybit, TimeProvider time, ILogger<BybitCandleStreamClient> logger)
-    : IBybitCandleStreamClient
+internal sealed class BybitCandleStreamClient(
+    IBybitSocketClient bybit,
+    TimeProvider time,
+    ILogger<BybitCandleStreamClient> logger,
+    IBybitLinearTradeListener? trades = null) : IBybitCandleStreamClient
 {
     // The most topics Bybit takes in one subscribe request of spot; linear uses the same, so both lay out alike.
     private const int BatchSize = 10;
@@ -124,11 +129,16 @@ internal sealed class BybitCandleStreamClient(IBybitSocketClient bybit, TimeProv
     }
 
     // The side of a trade is that of its taker: a Buy is a trade the buyer started. A trade that completes the last closed minute of
-    // its symbol has the candle of that minute told again.
+    // its symbol has the candle of that minute told again. A trade of a linear contract goes to the listener of trades as well.
     private void Count(BybitCategory category, BybitTrade[] update, BybitMinuteTrades trades, Action<string, Candle> closed)
     {
         foreach (BybitTrade trade in update)
         {
+            if (category == BybitCategory.Linear)
+            {
+                Tell(trade);
+            }
+
             try
             {
                 if (trades.Add(trade.Symbol, Utc(trade.Timestamp), trade.Quantity, trade.Price, trade.Side == OrderSide.Buy) is { } completed)
@@ -141,6 +151,19 @@ internal sealed class BybitCandleStreamClient(IBybitSocketClient bybit, TimeProv
                 // A listener that failed: the candle stays as it was told at first, the stream goes on.
                 logger.LogError(exception, "A candle of {Category} {Symbol} completed by a late trade is dropped.", category, trade.Symbol);
             }
+        }
+    }
+
+    private void Tell(BybitTrade trade)
+    {
+        try
+        {
+            trades?.Traded(new BybitLinearTrade(trade.Symbol, Utc(trade.Timestamp), trade.Price, trade.Quantity, trade.Side == OrderSide.Buy));
+        }
+        catch (Exception exception)
+        {
+            // A listener that failed: the trade still counts for its candle.
+            logger.LogError(exception, "A trade of {Symbol} was not told to the listener of trades.", trade.Symbol);
         }
     }
 
