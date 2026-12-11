@@ -1,4 +1,5 @@
 using ProfitFox.MarketData.Domain.Entities.OrderBooks;
+using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 
 namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 
@@ -20,4 +21,9 @@ internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderB
     ///     Its book was found crossed and its subscription is made again; set back by the next snapshot.
     /// </summary>
     public bool Resubscribing { get; set; }
+
+    /// <summary>
+    ///     The minute the samples of the book go to now; none until a sample of it comes.
+    /// </summary>
+    public OrderBookMinute? Minute { get; set; }
 }

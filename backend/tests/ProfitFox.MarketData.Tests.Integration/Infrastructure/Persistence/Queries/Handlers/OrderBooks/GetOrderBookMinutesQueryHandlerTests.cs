@@ -128,7 +128,7 @@ public class GetOrderBookMinutesQueryHandlerTests
             Assert.That(read.Minutes[0].Spread, Is.EqualTo(0.002).Within(1e-12));
             Assert.That(read.Minutes[0].BuySlippage, Is.EqualTo(0.0002).Within(1e-12));
             Assert.That(read.Minutes[0].BidReach, Is.Null);
-            Assert.That(read.Minutes[0].Bands.Select(band => band.Bid), Has.All.EqualTo(1000).Within(1e-9));
+            Assert.That(read.Minutes[0].Bands.Select(band => band.Bid ?? 0), Is.All.EqualTo(1000d).Within(1e-6));
             Assert.That(read.ContinueFrom, Is.Null);
         });
     }

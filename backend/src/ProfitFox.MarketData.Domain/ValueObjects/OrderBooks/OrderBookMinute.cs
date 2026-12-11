@@ -100,6 +100,16 @@ public sealed record OrderBookMinute
     /// </summary>
     public OrderBookMinute Add(OrderBookSample sample)
     {
-        throw new NotImplementedException();
+        return new OrderBookMinute(
+            InstrumentId,
+            Time,
+            Samples + 1,
+            Spread.Add(sample.Spread),
+            BuySlippage.Add(sample.BuySlippage),
+            SellSlippage.Add(sample.SellSlippage),
+            BidReach.Add(sample.BidReach),
+            AskReach.Add(sample.AskReach),
+            [.. BidDepths.Select((depth, band) => depth.Add(sample.Bands[band].Bid))],
+            [.. AskDepths.Select((depth, band) => depth.Add(sample.Bands[band].Ask))]);
     }
 }

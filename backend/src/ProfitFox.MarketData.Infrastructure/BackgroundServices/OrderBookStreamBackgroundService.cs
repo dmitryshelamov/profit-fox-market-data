@@ -5,10 +5,12 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.Entities.OrderBooks;
+using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 
 namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
@@ -21,6 +23,9 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     the contracts listed since and the ones Bybit did not take, and the settings with it: turned off, the collection ends its
 ///     subscriptions; with another depth, it subscribes to every contract anew. A book crossed on two samples in a row is subscribed to
 ///     again for a new snapshot. A delisted contract stays subscribed until the app restarts.
+///     The samples of each minute make a minute of the book, the mean of each value over them, which ends with its minute or with the
+///     subscription and is saved every <see cref="OrderBookStreamSettings.SaveSeconds" />; a save that fails is sent again at the next
+///     one. A stop of the app loses the samples of the minute that goes on.
 /// </summary>
 internal sealed class OrderBookStreamBackgroundService(
     IServiceScopeFactory scopes,
@@ -45,6 +50,12 @@ internal sealed class OrderBookStreamBackgroundService(
     // The contracts whose books the last pass found crossed, to subscribe to again.
     private readonly ConcurrentQueue<OrderBookContract> _crossed = new ConcurrentQueue<OrderBookContract>();
 
+    // The minutes that ended since the last save; the pass adds to them, the saving takes them.
+    private readonly ConcurrentQueue<OrderBookMinute> _endedMinutes = new ConcurrentQueue<OrderBookMinute>();
+
+    // The ended minutes not stored yet, by contract and time, which only the saving reads: a save that failed sends them again.
+    private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Time), OrderBookMinute> _unsavedMinutes = [];
+
     // The depth of the subscriptions there are.
     private int _depth;
 
@@ -66,6 +77,32 @@ internal sealed class OrderBookStreamBackgroundService(
         return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken), SaveAsync(stoppingToken));
     }
 
+    // The minutes that ended, in a scope of their own. A save that fails is logged and sent again at the next save with what ended since:
+    // a stored minute is replaced, so it is never counted twice.
+    private async Task SaveMinutesAsync(CancellationToken stoppingToken)
+    {
+        while (_endedMinutes.TryDequeue(out OrderBookMinute? minute))
+        {
+            _unsavedMinutes[(minute.InstrumentId, minute.Time)] = minute;
+        }
+
+        if (_unsavedMinutes.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await scopes.SendAsync(new SaveOrderBookMinutesCommand([.. _unsavedMinutes.Values]), stoppingToken);
+            logger.LogDebug("Saved {Minutes} minutes of the order books of Bybit.", _unsavedMinutes.Count);
+            _unsavedMinutes.Clear();
+        }
+        catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "Saving {Minutes} minutes of the order books failed; it is tried again at the next save.", _unsavedMinutes.Count);
+        }
+    }
+
     // Every SaveSeconds: what the samples gave since the last time.
     private async Task SaveAsync(CancellationToken stoppingToken)
     {
@@ -75,6 +112,8 @@ internal sealed class OrderBookStreamBackgroundService(
         while (!stoppingToken.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(stream.SaveSeconds), time, stoppingToken);
+
+            await SaveMinutesAsync(stoppingToken);
 
             stream = settings.CurrentOrLastValid(stream, logger);
         }
@@ -185,6 +224,7 @@ internal sealed class OrderBookStreamBackgroundService(
             lock (contract.Lock)
             {
                 contract.Book.Lose();
+                EndMinute(contract);
             }
         }
 
@@ -261,6 +301,16 @@ internal sealed class OrderBookStreamBackgroundService(
             {
                 sample = contract.Book.Sample(second);
 
+                if (contract.Minute?.Time != MinuteRange.StartOfMinute(second))
+                {
+                    EndMinute(contract);
+                }
+
+                if (sample is not null)
+                {
+                    contract.Minute = (contract.Minute ?? OrderBookMinute.Start(contract.InstrumentId, MinuteRange.StartOfMinute(second))).Add(sample);
+                }
+
                 if (contract.Book.IsCrossed && !contract.Resubscribing)
                 {
                     contract.Resubscribing = true;
@@ -273,6 +323,16 @@ internal sealed class OrderBookStreamBackgroundService(
             {
                 Sampled?.Invoke(contract.InstrumentId, sample);
             }
+        }
+    }
+
+    // Under the lock of the contract: its minute is over, by its end or by the end of the subscription.
+    private void EndMinute(OrderBookContract contract)
+    {
+        if (contract.Minute is { } minute)
+        {
+            _endedMinutes.Enqueue(minute);
+            contract.Minute = null;
         }
     }
 
