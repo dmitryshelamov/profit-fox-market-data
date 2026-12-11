@@ -351,3 +351,5 @@ It takes effect at the next read of the catalog, within `RefreshSeconds`. Turned
 
 The meter `ProfitFox.OrderBook` pushes `profitfox.bybit.orderbook.messages`, `profitfox.bybit.orderbook.resyncs`,
 `profitfox.bybit.orderbook.lag` (seconds from Bybit to the service) and `profitfox.bybit.orderbook.books` (the books collected now).
+The lag is a histogram with the bounds 0.025, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10 and 30 seconds, so
+`histogram_quantile(0.99, sum by (le) (rate(profitfox_bybit_orderbook_lag_seconds_bucket[5m])))` gives its p99 within a bucket.

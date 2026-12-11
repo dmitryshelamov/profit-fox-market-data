@@ -6,11 +6,16 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     The metrics of the collection of order books, the meter <c>ProfitFox.OrderBook</c>: the messages of the stream
 ///     (<c>profitfox.bybit.orderbook.messages</c>), the books to rebuild after they were lost or found crossed
 ///     (<c>profitfox.bybit.orderbook.resyncs</c>), how late a message is handled after Bybit sent it (<c>profitfox.bybit.orderbook.lag</c>,
-///     in seconds) and how many books are collected now (<c>profitfox.bybit.orderbook.books</c>).
+///     in seconds, in buckets from 25 milliseconds to 30 seconds) and how many books are collected now
+///     (<c>profitfox.bybit.orderbook.books</c>).
 /// </summary>
 internal sealed class OrderBookStreamMetrics
 {
     public const string MeterName = "ProfitFox.OrderBook";
+
+    // The bounds of the buckets of the lag, in seconds: fine around the usual lag of tens to hundreds of milliseconds, so a quantile
+    // of the buckets tells it, and on to tens of seconds for the stalls. The default bounds of OpenTelemetry start at 0, 5 and 10.
+    private static readonly double[] LagBounds = [0.025, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 30];
 
     private readonly Counter<long> _messages;
     private readonly Counter<long> _resyncs;
@@ -24,7 +29,12 @@ internal sealed class OrderBookStreamMetrics
         Meter meter = meters.Create(MeterName);
         _messages = meter.CreateCounter<long>("profitfox.bybit.orderbook.messages", "{message}");
         _resyncs = meter.CreateCounter<long>("profitfox.bybit.orderbook.resyncs", "{book}");
-        _lag = meter.CreateHistogram<double>("profitfox.bybit.orderbook.lag", "s");
+        _lag = meter.CreateHistogram(
+            "profitfox.bybit.orderbook.lag",
+            "s",
+            description: null,
+            tags: null,
+            new InstrumentAdvice<double> { HistogramBucketBoundaries = LagBounds });
         meter.CreateObservableGauge("profitfox.bybit.orderbook.books", () => _collected(), "{book}");
     }
 
