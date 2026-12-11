@@ -120,6 +120,10 @@ internal static class BackgroundServicesRegistrar
             .Validate(stream => OrderBookStreamSettings.Depths.Contains(stream.Depth), "OrderBookStream:Depth must be 200 or 1000.")
             .Validate(stream => stream.RefreshSeconds > 0, "OrderBookStream:RefreshSeconds must be above zero.")
             .Validate(stream => stream.SaveSeconds > 0, "OrderBookStream:SaveSeconds must be above zero.")
+            .Validate(stream => stream.WallShare is > 0 and < 1, "OrderBookStream:WallShare must be above zero and below one.")
+            .Validate(stream => stream.WallMinSeconds > 0, "OrderBookStream:WallMinSeconds must be above zero.")
+            .Validate(stream => stream.WallKeepSeconds > 0, "OrderBookStream:WallKeepSeconds must be above zero.")
+            .Validate(stream => stream.MaxWallsPerSide > 0, "OrderBookStream:MaxWallsPerSide must be above zero.")
             .ValidateOnStart();
         services.AddSingleton<OrderBookStreamMetrics>();
         services.AddSingleton<LinearTradeRelay>();

@@ -193,7 +193,7 @@ public class BybitCandleStreamClientTests
     {
         var heard = Channel.CreateUnbounded<BybitLinearTrade>();
         IBybitLinearTradeListener listener = Substitute.For<IBybitLinearTradeListener>();
-        listener.When(trades => trades.Traded(Arg.Any<BybitLinearTrade>())).Do(call => heard.Writer.TryWrite(call.Arg<BybitLinearTrade>()));
+        listener.When(trades => trades.Traded(Arg.Any<BybitLinearTrade>())).Do(call => heard.Writer.TryWrite(call.Arg<BybitLinearTrade>()!));
         _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
         await SubscribeAsync(BybitCategory.Spot, "BTCUSDT");
         await SubscribeAsync(BybitCategory.Linear, "BTCUSDT");

@@ -7,7 +7,7 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     A contract the collection of order books is subscribed to, with what the collection keeps of it in memory. The messages of its
 ///     stream and the passes over the books use it on threads of their own: each takes it under its lock.
 /// </summary>
-internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderBook book)
+internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderBook book, OrderBookWalls walls)
 {
     public Lock Lock { get; } = new Lock();
 
@@ -16,6 +16,8 @@ internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderB
     public string Symbol { get; } = symbol;
 
     public OrderBook Book { get; } = book;
+
+    public OrderBookWalls Walls { get; } = walls;
 
     /// <summary>
     ///     Its book was found crossed and its subscription is made again; set back by the next snapshot.
