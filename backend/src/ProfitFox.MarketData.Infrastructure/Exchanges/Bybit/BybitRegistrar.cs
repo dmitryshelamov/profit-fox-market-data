@@ -50,6 +50,9 @@ internal static class BybitRegistrar
         services.AddSingleton<IBybitCandleStreamClient, BybitCandleStreamClient>();
         services.AddSingleton<IBybitLiquidationStreamClient, BybitLiquidationStreamClient>();
         services.AddSingleton<IBybitOrderBookStreamClient, BybitOrderBookStreamClient>();
+
+        // A singleton, so a book of a pair it gave serves every request for five seconds.
+        services.AddSingleton<IBybitOrderBookClient, BybitOrderBookClient>();
         services.AddHttpClient<IBybitTradeArchiveClient, BybitTradeArchiveClient>(http => http.BaseAddress = TradeArchiveAddress);
     }
 }

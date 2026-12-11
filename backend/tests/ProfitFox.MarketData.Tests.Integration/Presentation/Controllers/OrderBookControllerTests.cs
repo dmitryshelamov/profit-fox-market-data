@@ -11,6 +11,7 @@ using ProfitFox.MarketData.Domain.Entities.OrderBooks.Enums;
 using ProfitFox.MarketData.Domain.Repositories;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 using ProfitFox.MarketData.Infrastructure.BackgroundServices;
+using ProfitFox.MarketData.Tests.Integration.Http;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.OrderBooks;
@@ -28,7 +29,7 @@ public class OrderBookControllerTests
         _services = IntegrationEnvironment.Services();
         _minutes = _services.GetRequiredService<IOrderBookMinuteRepository>();
         _walls = _services.GetRequiredService<IOrderBookWallRepository>();
-        await _services.GetRequiredService<IInstrumentRepository>().SaveAsync([Linear, Spot, Share, UsdcPerpetual, Futures, Delisted], CancellationToken.None);
+        await _services.GetRequiredService<IInstrumentRepository>().SaveAsync([Linear, Spot, SolSpot, Share, UsdcPerpetual, Futures, Delisted], CancellationToken.None);
         Books.Clear();
     }
 
@@ -47,6 +48,9 @@ public class OrderBookControllerTests
     private static readonly Instrument Spot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot());
 
     private static readonly Instrument Share = InstrumentGenerator.Generate(TInvestListedShareGenerator.Generate());
+
+    // A book of a spot pair Bybit gave serves five seconds from memory, so each test of one has a pair of its own.
+    private static readonly Instrument SolSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("SOL"));
 
     private static readonly Instrument UsdcPerpetual = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateUsdcPerpetual());
 
@@ -303,6 +307,40 @@ public class OrderBookControllerTests
         }
 
         Assert.That(_app.Bybit.Requests, Is.Empty);
+    }
+
+    [Test]
+    public async Task The_book_now_of_a_spot_pair_Bybit_refuses_is_a_bad_gateway()
+    {
+        _app.Bybit.RespondJson(BybitAnswers.Error(code: 10001, "params error: symbol invalid"));
+
+        HttpResponseMessage response = await _client.GetAsync($"api/instruments/{Spot.Id}/order-book");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadGateway));
+    }
+
+    [Test]
+    public async Task The_book_now_of_a_spot_pair_is_a_snapshot_of_Bybit_asked_for_once_for_two_reads_in_a_row()
+    {
+        _app.Bybit.RespondJson(BybitAnswers.OrderBook("SOLUSDT", Sampled, [["239.98", "120.5"], ["239.97", "40"]], [["240.02", "10"]]));
+
+        JsonElement first = await NowAsync(SolSpot.Id);
+        JsonElement second = await NowAsync(SolSpot.Id);
+
+        Uri request = _app.Bybit.Requests.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(request.AbsolutePath, Is.EqualTo("/v5/market/orderbook"));
+            Assert.That(request.Query, Does.Contain("category=spot").And.Contain("symbol=SOLUSDT").And.Contain("limit=1000"));
+            Assert.That(first.GetProperty("time").GetDateTimeOffset(), Is.EqualTo(Sampled));
+            Assert.That(first.GetProperty("bid").GetDecimal(), Is.EqualTo(239.98m));
+            Assert.That(first.GetProperty("ask").GetDecimal(), Is.EqualTo(240.02m));
+            Assert.That(first.GetProperty("spread").GetDouble(), Is.EqualTo(0.04 / 240).Within(1e-12));
+            Assert.That(first.GetProperty("bands").GetArrayLength(), Is.EqualTo(5));
+            Assert.That(first.GetProperty("wallThreshold").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(first.GetProperty("walls").GetArrayLength(), Is.Zero);
+            Assert.That(second.ToString(), Is.EqualTo(first.ToString()));
+        });
     }
 
     [Test]
