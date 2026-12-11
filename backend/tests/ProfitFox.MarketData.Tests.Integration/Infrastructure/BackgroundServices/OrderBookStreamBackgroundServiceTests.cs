@@ -5,6 +5,7 @@ using MediatR;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Options;
@@ -17,12 +18,15 @@ using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Application.Queries.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 using ProfitFox.MarketData.Infrastructure;
 using ProfitFox.MarketData.Infrastructure.BackgroundServices;
 using ProfitFox.MarketData.Tests.Integration.Time;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
+
+using IMeterFactory = System.Diagnostics.Metrics.IMeterFactory;
 
 namespace ProfitFox.MarketData.Tests.Integration.Infrastructure.BackgroundServices;
 
@@ -191,6 +195,18 @@ public class OrderBookStreamBackgroundServiceTests
         return [.. _services!.GetFakeLogCollector().GetSnapshot().Where(record => record.Level == level)];
     }
 
+    private MetricCollector<T> Collect<T>(string name) where T : struct
+    {
+        return new MetricCollector<T>(_services!.GetRequiredService<IMeterFactory>(), OrderBookStreamMetrics.MeterName, name);
+    }
+
+    private static int? Books(MetricCollector<int> books)
+    {
+        books.RecordObservableInstruments();
+
+        return books.LastMeasurement?.Value;
+    }
+
     private static Instrument Delist(Instrument instrument)
     {
         instrument.Delist(Start.AddDays(-1));
@@ -355,6 +371,48 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_broken_connection_of_a_hundred_contracts_is_seen_in_the_metrics_as_books_that_drop_and_come_back_and_as_resyncs()
+    {
+        Instrument[] contracts =
+        [
+            .. Enumerable.Range(start: 1, count: 100).Select(number => InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear($"C{number}")))
+        ];
+        BybitHas(contracts);
+        await StartAsync();
+        using MetricCollector<int> books = Collect<int>("profitfox.bybit.orderbook.books");
+        using MetricCollector<long> resyncs = Collect<long>("profitfox.bybit.orderbook.resyncs");
+        using MetricCollector<long> messages = Collect<long>("profitfox.bybit.orderbook.messages");
+        using MetricCollector<double> lag = Collect<double>("profitfox.bybit.orderbook.lag");
+        Subscription subscription = await _stream.NextAsync();
+        string[] symbols = [.. contracts.Select(contract => ((BybitListedInstrument)contract.Listing).Symbol)];
+
+        foreach (string symbol in symbols)
+        {
+            Snapshot(subscription, symbol);
+        }
+
+        int? collected = Books(books);
+        subscription.Lost(symbols);
+        int? whileLost = Books(books);
+        subscription.Restored(symbols);
+
+        foreach (string symbol in symbols)
+        {
+            Snapshot(subscription, symbol);
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(collected, Is.EqualTo(100));
+            Assert.That(whileLost, Is.Zero);
+            Assert.That(Books(books), Is.EqualTo(100));
+            Assert.That(resyncs.GetMeasurementSnapshot().Sum(measurement => measurement.Value), Is.EqualTo(100));
+            Assert.That(messages.GetMeasurementSnapshot().Sum(measurement => measurement.Value), Is.EqualTo(200));
+            Assert.That(lag.GetMeasurementSnapshot(), Has.Count.EqualTo(200).And.All.Property("Value").EqualTo(0d));
+        });
+    }
+
+    [Test]
     public async Task A_broken_connection_leaves_its_books_not_collected_each_until_its_own_snapshot()
     {
         await StartAsync();
@@ -392,6 +450,24 @@ public class OrderBookStreamBackgroundServiceTests
             Assert.That(first.Ended, Is.True);
             Assert.That(second.Depth, Is.EqualTo(200));
             Assert.That(second.Symbols, Is.EquivalentTo(new[] { "BTCUSDT", "ETHUSDT" }));
+        });
+    }
+
+    [Test]
+    public async Task A_collection_that_is_off_collects_no_book_and_counts_nothing()
+    {
+        await StartAsync(bybit: false);
+        using MetricCollector<int> books = Collect<int>("profitfox.bybit.orderbook.books");
+        using MetricCollector<long> resyncs = Collect<long>("profitfox.bybit.orderbook.resyncs");
+        using MetricCollector<long> messages = Collect<long>("profitfox.bybit.orderbook.messages");
+
+        await PassSecondsAsync(count: 61);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Books(books), Is.Zero);
+            Assert.That(resyncs.GetMeasurementSnapshot(), Is.Empty);
+            Assert.That(messages.GetMeasurementSnapshot(), Is.Empty);
         });
     }
 
