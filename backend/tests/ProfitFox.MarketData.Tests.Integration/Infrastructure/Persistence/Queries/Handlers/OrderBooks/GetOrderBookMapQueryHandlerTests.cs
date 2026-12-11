@@ -177,7 +177,7 @@ public class GetOrderBookMapQueryHandlerTests
             Assert.That((await ReadAsync(Sol.Id, Hour, Hour.AddHours(1), CandleInterval.FiveMinutes)).Columns.Single().Samples, Is.EqualTo(300));
             Assert.That((await ReadAsync(Sol.Id, Hour, Hour.AddHours(1), CandleInterval.FifteenMinutes)).Columns.Single().Samples, Is.EqualTo(900));
             Assert.That((await ReadAsync(Sol.Id, Hour, Hour.AddHours(1), CandleInterval.OneHour)).Columns.Single().Samples, Is.EqualTo(3600));
-            Assert.That((await ReadAsync(Sol.Id, Hour, Hour.AddHours(4), CandleInterval.FourHours)).Columns, Is.Empty);
+            Assert.That((await ReadAsync(Sol.Id, Hour.AddHours(-2), Hour.AddHours(2), CandleInterval.FourHours)).Columns, Is.Empty);
             Assert.That((await ReadAsync(Sol.Id, Hour.AddHours(-10), Hour.AddHours(14), CandleInterval.OneDay)).Columns.Single().Samples, Is.EqualTo(86_400));
         });
     }

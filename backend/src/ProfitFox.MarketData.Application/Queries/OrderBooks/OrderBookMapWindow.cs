@@ -22,9 +22,28 @@ public sealed record OrderBookMapWindow
     /// </exception>
     public OrderBookMapWindow(DateTimeOffset from, DateTimeOffset to, CandleInterval interval)
     {
+        if (to <= from)
+        {
+            throw new ArgumentException("The window must end after it starts.");
+        }
+
+        MapInterval columns = interval switch
+        {
+            CandleInterval.FiveMinutes => MapInterval.FiveMinutes,
+            CandleInterval.FifteenMinutes => MapInterval.FifteenMinutes,
+            CandleInterval.OneHour => MapInterval.OneHour,
+            CandleInterval.FourHours => MapInterval.FourHours,
+            CandleInterval.OneDay => MapInterval.OneDay,
+            _ => throw new ArgumentException("The map has no columns of a minute.")
+        };
+
+        if (columns.StartOf(from) != from || columns.StartOf(to) != to)
+        {
+            throw new ArgumentException("The window must start and end where periods of the interval start, in UTC.");
+        }
+
         From = from;
         To = to;
-        Interval = MapInterval.FiveMinutes;
-        _ = interval;
+        Interval = columns;
     }
 }

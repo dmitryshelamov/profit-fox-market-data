@@ -5,6 +5,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using ProfitFox.MarketData.Application.Commands.OrderBooks.BuildOrderBookMapColumns;
+using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMapColumns;
 using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMinutes;
 using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookWalls;
 using ProfitFox.MarketData.Application.Contracts.Instruments;
@@ -34,6 +36,10 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     from its first sample with a threshold, the ones of any other contract end as lost when they were saved the last time. A stop of
 ///     the app loses the samples of the minute that goes on and the walls that did not stand long enough to be stored. After each pass the
 ///     last sample of every collected book, its threshold and its walls are left for the book of now (<see cref="LiveOrderBooks" />).
+///     The samples of each five minutes make a column of the map of the book (<see cref="OrderBookMapAccumulator" />), saved with the
+///     minutes; when a period of 15 minutes, an hour, four hours or a day ends, its columns are built from the stored columns of five
+///     minutes once those are saved. A stop of the app loses the samples of the five minutes that go on, and a period that ends while
+///     the app is stopped is not built.
 /// </summary>
 internal sealed class OrderBookStreamBackgroundService(
     IServiceScopeFactory scopes,
@@ -48,6 +54,9 @@ internal sealed class OrderBookStreamBackgroundService(
     private const string Usdt = "USDT";
 
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
+
+    // The longer columns of the map, built from the columns of five minutes when their period ends.
+    private static readonly MapInterval[] LongerColumns = [MapInterval.FifteenMinutes, MapInterval.OneHour, MapInterval.FourHours, MapInterval.OneDay];
 
     // The contracts subscribed to, by symbol. The pass, the saving and the trades read them while a read of the catalog adds to them.
     private readonly ConcurrentDictionary<string, OrderBookContract> _contracts = new ConcurrentDictionary<string, OrderBookContract>();
@@ -66,6 +75,17 @@ internal sealed class OrderBookStreamBackgroundService(
     // The ended minutes not stored yet, by contract and time, which only the saving reads: a save that failed sends them again.
     private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Time), OrderBookMinute> _unsavedMinutes = [];
 
+    // The columns of five minutes of the map that ended since the last save, and the longer columns to build once those are stored; the
+    // pass adds to them, the saving takes them.
+    private readonly ConcurrentQueue<OrderBookMapColumn> _endedColumns = new ConcurrentQueue<OrderBookMapColumn>();
+
+    private readonly ConcurrentQueue<BuildOrderBookMapColumnsCommand> _builds = new ConcurrentQueue<BuildOrderBookMapColumnsCommand>();
+
+    // The ended columns not stored yet, by contract and time, and the builds not done yet, which only the saving reads.
+    private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Time), OrderBookMapColumn> _unsavedColumns = [];
+
+    private readonly List<BuildOrderBookMapColumnsCommand> _unbuilt = [];
+
     // The walls storage held open whose contract nothing collects; the read of the catalog adds to them, the saving takes them.
     private readonly ConcurrentQueue<Wall> _lostWalls = new ConcurrentQueue<Wall>();
 
@@ -78,6 +98,9 @@ internal sealed class OrderBookStreamBackgroundService(
 
     // The depth of the subscriptions there are.
     private int _depth;
+
+    // The five minutes of the map the last pass was in; none before the first pass.
+    private DateTimeOffset? _mapPeriod;
 
     /// <summary>
     ///     Every sample of a collected book, with the id of its contract, on the thread of the pass.
@@ -281,6 +304,7 @@ internal sealed class OrderBookStreamBackgroundService(
             {
                 contract.Book.Lose();
                 EndMinute(contract);
+                EndMap(contract);
             }
         }
 
@@ -371,6 +395,8 @@ internal sealed class OrderBookStreamBackgroundService(
 
     private void Pass(DateTimeOffset second)
     {
+        DateTimeOffset period = MapInterval.FiveMinutes.StartOf(second);
+
         foreach (OrderBookContract contract in _contracts.Values)
         {
             OrderBookSample? sample;
@@ -386,10 +412,16 @@ internal sealed class OrderBookStreamBackgroundService(
                     EndMinute(contract);
                 }
 
+                if (contract.Map?.Time != period)
+                {
+                    EndMap(contract);
+                }
+
                 if (sample is not null)
                 {
                     contract.Minute = (contract.Minute ?? OrderBookMinute.Start(contract.InstrumentId, MinuteRange.StartOfMinute(second))).Add(sample);
                     refused = contract.Walls.Observe(contract.Book, sample);
+                    (contract.Map ??= OrderBookMapAccumulator.Start(contract.InstrumentId, period)).Add(contract.Book, sample);
                     live = new LiveOrderBook(sample, contract.Walls.Threshold, contract.Walls.Open);
                 }
 
@@ -425,6 +457,34 @@ internal sealed class OrderBookStreamBackgroundService(
                 Sampled?.Invoke(contract.InstrumentId, sample);
             }
         }
+
+        BuildEnded(period);
+    }
+
+    // The longer columns whose period ended with the five minutes before this one are built once the columns of five minutes this pass
+    // ended are stored. Nothing is built while nothing is collected.
+    private void BuildEnded(DateTimeOffset period)
+    {
+        if (_mapPeriod is not null && _mapPeriod != period && !_contracts.IsEmpty)
+        {
+            foreach (MapInterval interval in LongerColumns.Where(interval => interval.StartOf(period) == period))
+            {
+                _builds.Enqueue(new BuildOrderBookMapColumnsCommand(interval, period - interval.Length()));
+            }
+        }
+
+        _mapPeriod = period;
+    }
+
+    // Under the lock of the contract: its column of five minutes is over, by its end or by the end of the subscription.
+    private void EndMap(OrderBookContract contract)
+    {
+        if (contract.Map?.ToColumn() is { } column)
+        {
+            _endedColumns.Enqueue(column);
+        }
+
+        contract.Map = null;
     }
 
     // Under the lock of the contract: its minute is over, by its end or by the end of the subscription.
@@ -494,6 +554,7 @@ internal sealed class OrderBookStreamBackgroundService(
 
             await SaveMinutesAsync(stoppingToken);
             await SaveWallsAsync(stoppingToken);
+            await SaveMapAsync(stoppingToken);
 
             stream = settings.CurrentOrLastValid(stream, logger);
         }
@@ -575,6 +636,56 @@ internal sealed class OrderBookStreamBackgroundService(
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
             logger.LogError(exception, "Saving {Walls} walls of the order books failed; they are saved as they are then at the next save.", all.Length);
+        }
+    }
+
+    // The columns of five minutes that ended, then the longer columns whose period ended with them, each in a scope of its own. The builds
+    // are taken before the columns: a build the pass asked for comes after the columns it needs, so these are among the columns taken. A
+    // save or a build that fails is logged and tried again at the next save, and no build is done before the columns are stored.
+    private async Task SaveMapAsync(CancellationToken stoppingToken)
+    {
+        while (_builds.TryDequeue(out BuildOrderBookMapColumnsCommand? build))
+        {
+            _unbuilt.Add(build);
+        }
+
+        while (_endedColumns.TryDequeue(out OrderBookMapColumn? column))
+        {
+            _unsavedColumns[(column.InstrumentId, column.Time)] = column;
+        }
+
+        if (_unsavedColumns.Count > 0)
+        {
+            try
+            {
+                await scopes.SendAsync(new SaveOrderBookMapColumnsCommand([.. _unsavedColumns.Values]), stoppingToken);
+                logger.LogDebug("Saved {Columns} columns of the maps of the order books of Bybit.", _unsavedColumns.Count);
+                _unsavedColumns.Clear();
+            }
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(exception, "Saving {Columns} columns of the maps failed; it is tried again at the next save.", _unsavedColumns.Count);
+
+                return;
+            }
+        }
+
+        while (_unbuilt.Count > 0)
+        {
+            BuildOrderBookMapColumnsCommand build = _unbuilt[0];
+
+            try
+            {
+                await scopes.SendAsync(build, stoppingToken);
+                logger.LogInformation("Built the {Interval} columns of the maps from {Time:O}.", build.Interval, build.Time);
+                _unbuilt.RemoveAt(0);
+            }
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(exception, "Building the {Interval} columns of the maps from {Time:O} failed; it is tried again.", build.Interval, build.Time);
+
+                return;
+            }
         }
     }
 }

@@ -140,4 +140,47 @@ public sealed class OrderBookController(ISender sender) : ControllerBase
 
         return Ok(walls);
     }
+
+    /// <summary>
+    ///     The columns of the map of the order book of the instrument, of <paramref name="interval" /> (5m, 15m, 1h, 4h or 1d, in UTC; it
+    ///     must be given) in <c>[from, to)</c>, which start periods of it; oldest first, at most 200 an answer, and <c>continueFrom</c> the
+    ///     time to ask the rest from, null when the answer gives all. A column tells, over its period, what the levels of each side were
+    ///     worth on average in each row of the price, in whole units of the quote asset, the rows one after another up from
+    ///     <c>bidFrom</c> and <c>askFrom</c>; row <c>n</c> holds the prices from 1.001 to the power of <c>n</c> up to the next row, and
+    ///     <c>step</c> is that 0.001. A column has the levels no farther than 10 % from the mid of each sample. The columns of five minutes
+    ///     are kept 10 days, of 15 minutes to 4 hours 90 days, of a day 730 days; the column of a period that goes on is not given. Only
+    ///     the perpetual contracts of Bybit quoted in USDT have a map; any other instrument gives no columns. Another interval or none, or a
+    ///     window that is not one, is a 400; an instrument the catalog does not have is a 404.
+    /// </summary>
+    [HttpGet("map")]
+    [ProducesResponseType<OrderBookMapInternal>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetMap(
+        Guid instrumentId,
+        [FromQuery] string? interval,
+        [FromQuery] [BindRequired] DateTimeOffset from,
+        [FromQuery] [BindRequired] DateTimeOffset to,
+        CancellationToken cancellationToken)
+    {
+        if (!PointIntervals.TryRead(Request, interval, out CandleInterval? columns) || columns is not { } given)
+        {
+            return Problem(PointIntervals.Unknown, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        OrderBookMapWindow window;
+
+        try
+        {
+            window = new OrderBookMapWindow(from, to, given);
+        }
+        catch (ArgumentException exception)
+        {
+            return Problem(exception.Message, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        OrderBookMapInternal map = await sender.Send(new GetOrderBookMapQuery(instrumentId, window), cancellationToken);
+
+        return Ok(map);
+    }
 }

@@ -28,4 +28,9 @@ internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderB
     ///     The minute the samples of the book go to now; none until a sample of it comes.
     /// </summary>
     public OrderBookMinute? Minute { get; set; }
+
+    /// <summary>
+    ///     The column of five minutes of the map the samples of the book go to now; none until a sample of it comes.
+    /// </summary>
+    public OrderBookMapAccumulator? Map { get; set; }
 }
