@@ -26,6 +26,7 @@ internal sealed class OrderBookStreamBackgroundService(
     IServiceScopeFactory scopes,
     IBybitOrderBookStreamClient bybit,
     IOptionsMonitor<OrderBookStreamSettings> settings,
+    OrderBookStreamMetrics metrics,
     TimeProvider time,
     ILogger<OrderBookStreamBackgroundService> logger) : BackgroundService
 {
@@ -60,6 +61,8 @@ internal sealed class OrderBookStreamBackgroundService(
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        metrics.CountBooks(() => _contracts.Values.Count(contract => contract.Book.IsCollected));
+
         return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken));
     }
 
@@ -175,12 +178,14 @@ internal sealed class OrderBookStreamBackgroundService(
     }
 
     // Called on the threads of the stream.
-    private static void Update(Dictionary<string, OrderBookContract> contracts, BybitOrderBookUpdate update)
+    private void Update(Dictionary<string, OrderBookContract> contracts, BybitOrderBookUpdate update)
     {
         if (!contracts.TryGetValue(update.Symbol, out OrderBookContract? contract))
         {
             return;
         }
+
+        metrics.Received(time.GetUtcNow() - update.Time);
 
         lock (contract.Lock)
         {
@@ -196,17 +201,26 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
-    private static void Lost(Dictionary<string, OrderBookContract> contracts, IReadOnlyCollection<string> symbols)
+    private void Lost(Dictionary<string, OrderBookContract> contracts, IReadOnlyCollection<string> symbols)
     {
+        var resyncs = 0;
+
         foreach (string symbol in symbols)
         {
             OrderBookContract contract = contracts[symbol];
 
             lock (contract.Lock)
             {
+                if (contract.Book.IsCollected)
+                {
+                    resyncs++;
+                }
+
                 contract.Book.Lose();
             }
         }
+
+        metrics.Resynced(resyncs);
     }
 
     // A pass over the books at every whole second, and the subscriptions of the crossed ones made again after it.
@@ -237,6 +251,7 @@ internal sealed class OrderBookStreamBackgroundService(
                 {
                     contract.Resubscribing = true;
                     _crossed.Enqueue(contract);
+                    metrics.Resynced(books: 1);
                 }
             }
 
