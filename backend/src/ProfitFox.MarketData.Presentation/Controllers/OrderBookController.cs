@@ -15,6 +15,19 @@ namespace ProfitFox.MarketData.Presentation.Controllers;
 public sealed class OrderBookController(ISender sender) : ControllerBase
 {
     /// <summary>
+    ///     The order book of the instrument now.
+    /// </summary>
+    [HttpGet]
+    [ProducesResponseType<OrderBookInternal>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Get(Guid instrumentId, CancellationToken cancellationToken)
+    {
+        OrderBookInternal book = await sender.Send(new GetOrderBookQuery(instrumentId), cancellationToken);
+
+        return Ok(book);
+    }
+
+    /// <summary>
     ///     The stored minutes of the order book of the instrument in <c>[from, to)</c>, oldest first; at most 1000 an answer. A window that
     ///     holds more gives in <c>continueFrom</c> the time to ask the rest from, null otherwise. A minute tells how many samples of the
     ///     collected book it has (60 at most, one a second) and the mean of each value over the samples it was in: the spread, the

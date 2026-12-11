@@ -612,6 +612,30 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_collected_book_is_left_for_the_book_of_now_after_each_pass_and_taken_away_once_lost()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        await PassSecondsAsync();
+        LiveOrderBooks books = _services!.GetRequiredService<LiveOrderBooks>();
+        LiveOrderBook? collected = books.Get(Btc.Id);
+
+        subscription.Lost(["BTCUSDT"]);
+        await PassSecondsAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(collected?.Sample.Time, Is.EqualTo(Minute));
+            Assert.That(collected?.Sample.Mid, Is.EqualTo(100m));
+            Assert.That(collected?.WallThreshold, Is.Null);
+            Assert.That(collected?.Walls, Is.Empty);
+            Assert.That(books.Get(Btc.Id), Is.Null);
+        });
+    }
+
+    [Test]
     public async Task A_collection_that_is_off_collects_no_book_and_counts_nothing()
     {
         await StartAsync(bybit: false);

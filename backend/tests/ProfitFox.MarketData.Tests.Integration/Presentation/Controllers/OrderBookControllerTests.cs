@@ -4,10 +4,13 @@ using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using ProfitFox.MarketData.Application.Ports.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Domain.Entities.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.OrderBooks.Enums;
 using ProfitFox.MarketData.Domain.Repositories;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
+using ProfitFox.MarketData.Infrastructure.BackgroundServices;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.OrderBooks;
@@ -25,7 +28,8 @@ public class OrderBookControllerTests
         _services = IntegrationEnvironment.Services();
         _minutes = _services.GetRequiredService<IOrderBookMinuteRepository>();
         _walls = _services.GetRequiredService<IOrderBookWallRepository>();
-        await _services.GetRequiredService<IInstrumentRepository>().SaveAsync([Linear, Spot, Share], CancellationToken.None);
+        await _services.GetRequiredService<IInstrumentRepository>().SaveAsync([Linear, Spot, Share, UsdcPerpetual, Futures, Delisted], CancellationToken.None);
+        Books.Clear();
     }
 
     [TearDown]
@@ -43,6 +47,14 @@ public class OrderBookControllerTests
     private static readonly Instrument Spot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot());
 
     private static readonly Instrument Share = InstrumentGenerator.Generate(TInvestListedShareGenerator.Generate());
+
+    private static readonly Instrument UsdcPerpetual = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateUsdcPerpetual());
+
+    private static readonly Instrument Futures = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateFutures());
+
+    private static readonly Instrument Delisted = Delist(InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("LUNA")));
+
+    private static readonly DateTimeOffset Sampled = new DateTimeOffset(year: 2026, month: 12, day: 11, hour: 14, minute: 32, second: 5, TimeSpan.Zero);
 
     private MarketDataTestApplication _app = null!;
     private HttpClient _client = null!;
@@ -69,6 +81,50 @@ public class OrderBookControllerTests
         string url = $"api/instruments/{instrumentId}/order-book/minutes?from={from.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}&to={to.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}";
 
         return interval is null ? url : $"{url}&interval={interval}";
+    }
+
+    private LiveOrderBooks Books => _app.Services.GetRequiredService<LiveOrderBooks>();
+
+    private static Instrument Delist(Instrument instrument)
+    {
+        instrument.Delist(Hour.AddDays(-1));
+
+        return instrument;
+    }
+
+    private static OrderBookSample Sample(IEnumerable<OrderBookLevel> bids, IEnumerable<OrderBookLevel> asks)
+    {
+        var book = OrderBook.Create(depth: 1000);
+        book.Snapshot(bids, asks);
+
+        return book.Sample(Sampled)!;
+    }
+
+    // Buy orders of 99.9 with 10, 99.5 with 4 and 98 with 20 and sell orders of 100.1 with 4: the mid is 100.
+    private static OrderBookSample Calm()
+    {
+        return Sample(
+            [new OrderBookLevel(price: 99.9m, size: 10m), new OrderBookLevel(price: 99.5m, size: 4m), new OrderBookLevel(price: 98m, size: 20m)],
+            [new OrderBookLevel(price: 100.1m, size: 4m)]);
+    }
+
+    private async Task<JsonElement> NowAsync(Guid instrumentId)
+    {
+        return await _client.GetFromJsonAsync<JsonElement>($"api/instruments/{instrumentId}/order-book", Json);
+    }
+
+    private static void AssertNone(JsonElement book)
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (string value in new[] { "time", "bid", "ask", "spread", "buySlippage", "sellSlippage", "bidReach", "askReach", "wallThreshold" })
+            {
+                Assert.That(book.GetProperty(value).ValueKind, Is.EqualTo(JsonValueKind.Null), value);
+            }
+
+            Assert.That(book.GetProperty("bands").GetArrayLength(), Is.Zero);
+            Assert.That(book.GetProperty("walls").GetArrayLength(), Is.Zero);
+        });
     }
 
     private static string WallsUrl(Guid instrumentId, DateTimeOffset from, DateTimeOffset to, string? more = null)
@@ -164,6 +220,111 @@ public class OrderBookControllerTests
         {
             Assert.That(read.GetProperty("minutes").GetArrayLength(), Is.Zero);
             Assert.That(read.GetProperty("continueFrom").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
+    }
+
+    [Test]
+    public async Task The_book_now_of_a_collected_contract_is_its_last_sample_and_asks_no_exchange()
+    {
+        Books.Publish(Linear.Id, new LiveOrderBook(Calm(), WallThreshold: null, []));
+
+        JsonElement book = await NowAsync(Linear.Id);
+
+        JsonElement[] bands = [.. book.GetProperty("bands").EnumerateArray()];
+        Assert.Multiple(() =>
+        {
+            Assert.That(book.GetProperty("time").GetDateTimeOffset(), Is.EqualTo(Sampled));
+            Assert.That(book.GetProperty("bid").GetDecimal(), Is.EqualTo(99.9m));
+            Assert.That(book.GetProperty("ask").GetDecimal(), Is.EqualTo(100.1m));
+            Assert.That(book.GetProperty("spread").GetDouble(), Is.EqualTo(0.002).Within(1e-12));
+            Assert.That(book.GetProperty("bidReach").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(bands.Select(band => band.GetProperty("percent").GetDecimal()), Is.EqualTo(new[] { 0.25m, 0.5m, 1m, 2m, 5m }));
+            Assert.That(bands.Select(band => band.GetProperty("bid").GetDouble()), Is.EqualTo(new double[] { 999, 1397, 1397, 3357, 3357 }));
+            Assert.That(_app.Bybit.Requests, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task The_book_now_of_a_collected_contract_without_a_threshold_yet_has_its_values_and_no_walls()
+    {
+        Books.Publish(Linear.Id, new LiveOrderBook(Calm(), WallThreshold: null, []));
+
+        JsonElement book = await NowAsync(Linear.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(book.GetProperty("spread").GetDouble(), Is.EqualTo(0.002).Within(1e-12));
+            Assert.That(book.GetProperty("wallThreshold").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(book.GetProperty("walls").GetArrayLength(), Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task The_book_now_of_a_contract_not_collected_has_no_time_no_values_and_no_walls()
+    {
+        AssertNone(await NowAsync(Linear.Id));
+    }
+
+    [Test]
+    public async Task The_book_now_of_a_dense_contract_reaches_about_0_0021_with_no_depth_in_the_bands()
+    {
+        // 1000 buy orders from 99.99 to 99.79 and 1000 sell orders from 100.01 to 100.21 around the mid of 100.
+        OrderBookSample sample = Sample(
+            Enumerable.Range(start: 0, count: 1000).Select(level => new OrderBookLevel(99.99m - level * 0.0002m, size: 1m)),
+            Enumerable.Range(start: 0, count: 1000).Select(level => new OrderBookLevel(100.01m + level * 0.0002m, size: 1m)));
+        Books.Publish(Linear.Id, new LiveOrderBook(sample, WallThreshold: null, []));
+
+        JsonElement book = await NowAsync(Linear.Id);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(book.GetProperty("bidReach").GetDouble(), Is.EqualTo(0.0021).Within(0.0001));
+            Assert.That(book.GetProperty("askReach").GetDouble(), Is.EqualTo(0.0021).Within(0.0001));
+            Assert.That(book.GetProperty("bands").EnumerateArray().Select(band => band.GetProperty("bid").ValueKind), Is.All.EqualTo(JsonValueKind.Null));
+        });
+    }
+
+    [Test]
+    public async Task The_book_now_of_an_instrument_the_catalog_does_not_have_is_not_found()
+    {
+        HttpResponseMessage response = await _client.GetAsync($"api/instruments/{Guid.NewGuid()}/order-book");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task The_book_now_of_an_instrument_without_one_has_no_time_and_asks_no_exchange()
+    {
+        foreach (Instrument instrument in new[] { Share, UsdcPerpetual, Futures, Delisted })
+        {
+            Books.Publish(instrument.Id, new LiveOrderBook(Calm(), WallThreshold: null, []));
+
+            AssertNone(await NowAsync(instrument.Id));
+        }
+
+        Assert.That(_app.Bybit.Requests, Is.Empty);
+    }
+
+    [Test]
+    public async Task The_book_now_tells_the_threshold_and_the_walls_that_stand_from_the_farthest_ask_to_the_farthest_bid()
+    {
+        Wall[] walls =
+        [
+            WallGenerator.Generate(Linear.Id, Sampled.AddMinutes(-30), OrderBookSide.Ask, price: 240.00m),
+            WallGenerator.Generate(Linear.Id, Sampled.AddMinutes(-10), OrderBookSide.Bid, price: 236.00m),
+            WallGenerator.Generate(Linear.Id, Sampled.AddHours(-2), OrderBookSide.Ask, price: 246.50m)
+        ];
+        Books.Publish(Linear.Id, new LiveOrderBook(Calm(), WallThreshold: 800_000m, walls));
+
+        JsonElement book = await NowAsync(Linear.Id);
+
+        JsonElement[] told = [.. book.GetProperty("walls").EnumerateArray()];
+        Assert.Multiple(() =>
+        {
+            Assert.That(book.GetProperty("wallThreshold").GetDecimal(), Is.EqualTo(800_000m));
+            Assert.That(told.Select(wall => wall.GetProperty("price").GetDecimal()), Is.EqualTo(new[] { 246.50m, 240.00m, 236.00m }));
+            Assert.That(told.Select(wall => wall.GetProperty("endedAt").ValueKind), Is.All.EqualTo(JsonValueKind.Null));
+            Assert.That(told[2].GetProperty("side").GetString(), Is.EqualTo("bid"));
         });
     }
 

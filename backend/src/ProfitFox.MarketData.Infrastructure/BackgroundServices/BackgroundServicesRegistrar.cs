@@ -127,6 +127,8 @@ internal static class BackgroundServicesRegistrar
             .ValidateOnStart();
         services.AddSingleton<OrderBookStreamMetrics>();
         services.AddSingleton<LinearTradeRelay>();
+        services.AddSingleton<LiveOrderBooks>();
+        services.AddSingleton<ILiveOrderBooks>(provider => provider.GetRequiredService<LiveOrderBooks>());
         services.AddSingleton<IBybitLinearTradeListener>(provider => provider.GetRequiredService<LinearTradeRelay>());
         services.AddHostedService<OrderBookStreamBackgroundService>();
 
