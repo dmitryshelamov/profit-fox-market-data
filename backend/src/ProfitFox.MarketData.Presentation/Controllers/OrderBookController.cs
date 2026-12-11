@@ -15,7 +15,14 @@ namespace ProfitFox.MarketData.Presentation.Controllers;
 public sealed class OrderBookController(ISender sender) : ControllerBase
 {
     /// <summary>
-    ///     The order book of the instrument now.
+    ///     The order book of the instrument now, from the last sample of its collected book, a whole second of UTC in <c>time</c>: the best
+    ///     prices <c>bid</c> and <c>ask</c>, the spread over the mid, the slippage of a market buy and sell of 1000 of the quote asset, the
+    ///     reach of a side the book does not show whole, and in <c>bands</c> the depth of each side 0.25, 0.5, 1, 2 and 5 % from the mid, in
+    ///     the quote asset; null for a band wider than the reach of its side. <c>wallThreshold</c> is what a level must be worth to become a
+    ///     wall, null for the first hour of samples, and <c>walls</c> the walls that stand, from the farthest ask to the farthest bid, as
+    ///     the history of walls tells them. Only the perpetual contracts of Bybit quoted in USDT have a book now; no exchange is asked. A
+    ///     book that is not collected, or any other instrument, gives a <c>time</c> and values of null, no bands and no walls. An
+    ///     instrument the catalog does not have is a 404.
     /// </summary>
     [HttpGet]
     [ProducesResponseType<OrderBookInternal>(StatusCodes.Status200OK)]

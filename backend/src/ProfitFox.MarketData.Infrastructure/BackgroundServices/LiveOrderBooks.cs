@@ -13,7 +13,7 @@ internal sealed class LiveOrderBooks : ILiveOrderBooks
 
     public LiveOrderBook? Get(Guid instrumentId)
     {
-        throw new NotImplementedException();
+        return _books.GetValueOrDefault(instrumentId);
     }
 
     /// <summary>

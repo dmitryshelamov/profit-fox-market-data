@@ -32,12 +32,14 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     minutes that ended and the walls that changed are saved; a save that fails is sent again at the next one, with the walls as they
 ///     are then. Before it subscribes, the collection reads the walls storage holds open: the ones of a contract it subscribes to go on
 ///     from its first sample with a threshold, the ones of any other contract end as lost when they were saved the last time. A stop of
-///     the app loses the samples of the minute that goes on and the walls that did not stand long enough to be stored.
+///     the app loses the samples of the minute that goes on and the walls that did not stand long enough to be stored. After each pass the
+///     last sample of every collected book, its threshold and its walls are left for the book of now (<see cref="LiveOrderBooks" />).
 /// </summary>
 internal sealed class OrderBookStreamBackgroundService(
     IServiceScopeFactory scopes,
     IBybitOrderBookStreamClient bybit,
     LinearTradeRelay trades,
+    LiveOrderBooks books,
     IOptionsMonitor<OrderBookStreamSettings> settings,
     OrderBookStreamMetrics metrics,
     TimeProvider time,
@@ -283,6 +285,7 @@ internal sealed class OrderBookStreamBackgroundService(
         }
 
         _contracts.Clear();
+        books.Clear();
         _storedWalls = null;
     }
 
@@ -372,6 +375,7 @@ internal sealed class OrderBookStreamBackgroundService(
         {
             OrderBookSample? sample;
             IReadOnlyList<Wall> refused = [];
+            LiveOrderBook? live = null;
 
             lock (contract.Lock)
             {
@@ -386,6 +390,7 @@ internal sealed class OrderBookStreamBackgroundService(
                 {
                     contract.Minute = (contract.Minute ?? OrderBookMinute.Start(contract.InstrumentId, MinuteRange.StartOfMinute(second))).Add(sample);
                     refused = contract.Walls.Observe(contract.Book, sample);
+                    live = new LiveOrderBook(sample, contract.Walls.Threshold, contract.Walls.Open);
                 }
 
                 if (contract.Book.IsCrossed && !contract.Resubscribing)
@@ -404,6 +409,15 @@ internal sealed class OrderBookStreamBackgroundService(
                     contract.Symbol,
                     wall.Price,
                     contract.Walls.Rules.MaxPerSide);
+            }
+
+            if (live is not null)
+            {
+                books.Publish(contract.InstrumentId, live);
+            }
+            else
+            {
+                books.Remove(contract.InstrumentId);
             }
 
             if (sample is not null)
