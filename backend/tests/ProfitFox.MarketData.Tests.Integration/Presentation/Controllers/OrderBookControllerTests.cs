@@ -5,7 +5,9 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 
 using ProfitFox.MarketData.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Domain.Entities.OrderBooks.Enums;
 using ProfitFox.MarketData.Domain.Repositories;
+using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.OrderBooks;
@@ -22,6 +24,7 @@ public class OrderBookControllerTests
         _app.Bybit.Requests.Clear();
         _services = IntegrationEnvironment.Services();
         _minutes = _services.GetRequiredService<IOrderBookMinuteRepository>();
+        _walls = _services.GetRequiredService<IOrderBookWallRepository>();
         await _services.GetRequiredService<IInstrumentRepository>().SaveAsync([Linear, Spot, Share], CancellationToken.None);
     }
 
@@ -45,6 +48,7 @@ public class OrderBookControllerTests
     private HttpClient _client = null!;
     private ServiceProvider _services = null!;
     private IOrderBookMinuteRepository _minutes = null!;
+    private IOrderBookWallRepository _walls = null!;
 
     [OneTimeSetUp]
     public void StartApp()
@@ -67,6 +71,28 @@ public class OrderBookControllerTests
         return interval is null ? url : $"{url}&interval={interval}";
     }
 
+    private static string WallsUrl(Guid instrumentId, DateTimeOffset from, DateTimeOffset to, string? more = null)
+    {
+        string url = $"api/instruments/{instrumentId}/order-book/walls?from={from.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}&to={to.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}";
+
+        return more is null ? url : $"{url}&{more}";
+    }
+
+    private Task SaveWallsAsync(params Wall[] walls)
+    {
+        return _walls.SaveAsync(walls, Hour.AddHours(5), CancellationToken.None);
+    }
+
+    [TestCase("minTurnover=-1")]
+    [TestCase("minSeconds=-1")]
+    [TestCase("cursor=not-a-cursor")]
+    public async Task A_read_of_walls_with_a_least_value_below_zero_or_a_cursor_that_is_none_is_a_bad_request(string more)
+    {
+        HttpResponseMessage response = await _client.GetAsync(WallsUrl(Linear.Id, Hour, Hour.AddHours(1), more));
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+    }
+
     [TestCase("2h")]
     [TestCase("1m")]
     [TestCase("")]
@@ -79,6 +105,15 @@ public class OrderBookControllerTests
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
             Assert.That(await response.Content.ReadAsStringAsync(), Does.Contain("5m, 15m, 1h, 4h, 1d"));
         });
+    }
+
+    [TestCase("walls?from=2026-12-11T11:00:00Z&to=2026-12-11T10:00:00Z")]
+    [TestCase("walls?from=2026-12-11T10:00:00Z")]
+    public async Task A_window_of_walls_the_API_cannot_give_is_a_bad_request(string read)
+    {
+        HttpResponseMessage response = await _client.GetAsync($"api/instruments/{Linear.Id}/order-book/{read}");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
     }
 
     [TestCase("from=2026-12-11T11:00:00Z&to=2026-12-11T10:00:00Z")]
@@ -165,5 +200,75 @@ public class OrderBookControllerTests
             Assert.That(bands[4].GetProperty("ask").ValueKind, Is.EqualTo(JsonValueKind.Null));
             Assert.That(read.GetProperty("continueFrom").ValueKind, Is.EqualTo(JsonValueKind.Null));
         });
+    }
+
+    [Test]
+    public async Task The_walls_of_a_window_come_as_json_from_the_latest_start_back_with_null_for_the_end_of_an_open_one()
+    {
+        await SaveWallsAsync(
+            WallGenerator.Generate(Linear.Id, Hour.AddMinutes(30)),
+            WallGenerator.Generate(
+                Linear.Id,
+                Hour.AddMinutes(-30),
+                OrderBookSide.Bid,
+                price: 236.00m,
+                remaining: 0m,
+                traded: 3300m,
+                fills: 40,
+                endedAt: Hour.AddMinutes(10),
+                end: WallEnd.OutOfView));
+
+        JsonElement read = await _client.GetFromJsonAsync<JsonElement>(WallsUrl(Linear.Id, Hour, Hour.AddHours(1)), Json);
+
+        JsonElement[] walls = [.. read.GetProperty("walls").EnumerateArray()];
+        Assert.Multiple(() =>
+        {
+            Assert.That(walls, Has.Length.EqualTo(2));
+            Assert.That(walls[0].GetProperty("side").GetString(), Is.EqualTo("ask"));
+            Assert.That(walls[0].GetProperty("price").GetDecimal(), Is.EqualTo(240.00m));
+            Assert.That(walls[0].GetProperty("startedAt").GetDateTimeOffset(), Is.EqualTo(Hour.AddMinutes(30)));
+            Assert.That(walls[0].GetProperty("endedAt").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(walls[0].GetProperty("end").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(walls[0].GetProperty("placed").GetDecimal(), Is.EqualTo(3333m));
+            Assert.That(walls[0].GetProperty("remaining").GetDecimal(), Is.EqualTo(3033m));
+            Assert.That(walls[0].GetProperty("filled").GetDecimal(), Is.EqualTo(300m));
+            Assert.That(walls[0].GetProperty("cancelled").GetDecimal(), Is.EqualTo(0m));
+            Assert.That(walls[0].GetProperty("fills").GetInt32(), Is.EqualTo(2));
+            Assert.That(walls[1].GetProperty("side").GetString(), Is.EqualTo("bid"));
+            Assert.That(walls[1].GetProperty("end").GetString(), Is.EqualTo("outOfView"));
+            Assert.That(walls[1].GetProperty("endedAt").GetDateTimeOffset(), Is.EqualTo(Hour.AddMinutes(10)));
+            Assert.That(read.GetProperty("next").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
+    }
+
+    [Test]
+    public async Task Walls_of_a_window_of_1500_come_in_two_answers_with_no_gap_and_no_repeat()
+    {
+        await SaveWallsAsync([.. Enumerable.Range(start: 0, count: 1500).Select(wall => WallGenerator.Generate(Linear.Id, Hour.AddSeconds(wall)))]);
+
+        JsonElement first = await _client.GetFromJsonAsync<JsonElement>(WallsUrl(Linear.Id, Hour, Hour.AddHours(1)), Json);
+        string cursor = Uri.EscapeDataString(first.GetProperty("next").GetString()!);
+        JsonElement rest = await _client.GetFromJsonAsync<JsonElement>(WallsUrl(Linear.Id, Hour, Hour.AddHours(1), $"cursor={cursor}"), Json);
+
+        DateTimeOffset[] starts =
+        [
+            .. first.GetProperty("walls").EnumerateArray().Concat(rest.GetProperty("walls").EnumerateArray())
+                .Select(wall => wall.GetProperty("startedAt").GetDateTimeOffset())
+        ];
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.GetProperty("walls").GetArrayLength(), Is.EqualTo(1000));
+            Assert.That(rest.GetProperty("walls").GetArrayLength(), Is.EqualTo(500));
+            Assert.That(rest.GetProperty("next").ValueKind, Is.EqualTo(JsonValueKind.Null));
+            Assert.That(starts, Is.EqualTo(Enumerable.Range(start: 0, count: 1500).Reverse().Select(wall => Hour.AddSeconds(wall))));
+        });
+    }
+
+    [Test]
+    public async Task Walls_of_an_instrument_the_catalog_does_not_have_are_not_found()
+    {
+        HttpResponseMessage response = await _client.GetAsync(WallsUrl(Guid.NewGuid(), Hour, Hour.AddHours(1)));
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
     }
 }
