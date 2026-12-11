@@ -11,7 +11,9 @@ using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
+using NSubstitute.Core;
 
+using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
@@ -40,8 +42,12 @@ public class OrderBookStreamBackgroundServiceTests
         _time = new WatchedTimeProvider(Start);
         _waits = [];
         _samples = new ConcurrentQueue<(Guid, OrderBookSample)>();
+        _saved = Channel.CreateUnbounded<SaveOrderBookMinutesCommand>();
         _sender = Substitute.For<ISender>();
         BybitHas(Btc, Eth);
+
+        // Every save of minutes is recorded.
+        _sender.Send(Arg.Any<SaveOrderBookMinutesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
     }
 
     [TearDown]
@@ -68,6 +74,8 @@ public class OrderBookStreamBackgroundServiceTests
 
     private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(60);
 
+    private static readonly TimeSpan Save = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
 
     private static readonly Instrument Btc = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear());
@@ -89,6 +97,8 @@ public class OrderBookStreamBackgroundServiceTests
     private List<TimeSpan> _waits = null!;
     private ConcurrentQueue<(Guid InstrumentId, OrderBookSample Sample)> _samples = null!;
     private DateTimeOffset _refreshDue;
+    private DateTimeOffset _saveDue;
+    private Channel<SaveOrderBookMinutesCommand> _saved = null!;
     private ISender _sender = null!;
     private IConfigurationRoot _configuration = null!;
     private ServiceProvider? _services;
@@ -114,7 +124,9 @@ public class OrderBookStreamBackgroundServiceTests
         await _service.StartAsync(CancellationToken.None);
         await WaitStartedAsync(Refresh);
         await WaitStartedAsync(Second);
+        await WaitStartedAsync(Save);
         _refreshDue = Start + Refresh;
+        _saveDue = Start + Save;
     }
 
     private ServiceProvider Services(IConfiguration configuration)
@@ -151,8 +163,8 @@ public class OrderBookStreamBackgroundServiceTests
         }
     }
 
-    // Lets the seconds pass one at a time and returns once the pass over the books of each is over, and the read of the catalog when
-    // one was due.
+    // Lets the seconds pass one at a time and returns once the pass over the books of each is over, and the read of the catalog and
+    // the save when one was due: the saves are 5 seconds apart from the start, at 09:00:04, 09:00:09 and so on.
     private async Task PassSecondsAsync(int count = 1)
     {
         for (var second = 0; second < count; second++)
@@ -165,7 +177,36 @@ public class OrderBookStreamBackgroundServiceTests
                 await WaitStartedAsync(Refresh);
                 _refreshDue = _time.GetUtcNow() + Refresh;
             }
+
+            if (_time.GetUtcNow() >= _saveDue)
+            {
+                await WaitStartedAsync(Save);
+                _saveDue = _time.GetUtcNow() + Save;
+            }
         }
+    }
+
+    private Task Saved(CallInfo call)
+    {
+        if (call[0] is SaveOrderBookMinutesCommand command)
+        {
+            _saved.Writer.TryWrite(command);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    // The saves of minutes sent since the last time, the minutes of each.
+    private List<IReadOnlyCollection<OrderBookMinute>> TakeSaved()
+    {
+        var saved = new List<IReadOnlyCollection<OrderBookMinute>>();
+
+        while (_saved.Reader.TryRead(out SaveOrderBookMinutesCommand? command))
+        {
+            saved.Add(command.Minutes);
+        }
+
+        return saved;
     }
 
     // The times of the samples of the instrument so far.
@@ -297,6 +338,42 @@ public class OrderBookStreamBackgroundServiceTests
 
             return Task.CompletedTask;
         }
+    }
+
+    [Test]
+    public async Task A_band_seen_in_a_part_of_a_minute_has_the_mean_of_the_samples_it_was_in()
+    {
+        BybitHas(Btc);
+        await StartAsync(depth: 200);
+        Subscription subscription = await _stream.NextAsync();
+
+        // 200 buy orders down to 97.96 for 40 seconds, so the band of 5 % is wider than they reach; then a book visible whole, with buy
+        // orders worth 1 000 000 in that band, for 20.
+        subscription.Updated(
+            new BybitOrderBookUpdate(
+                "BTCUSDT",
+                IsSnapshot: true,
+                _time.GetUtcNow(),
+                [.. Enumerable.Range(start: 0, count: 200).Select(level => new OrderBookLevel(99.95m - level * 0.01m, size: 1m))],
+                [new OrderBookLevel(price: 100.05m, size: 1m)]));
+        await PassSecondsAsync(count: 40);
+        subscription.Updated(
+            new BybitOrderBookUpdate(
+                "BTCUSDT",
+                IsSnapshot: true,
+                _time.GetUtcNow(),
+                [new OrderBookLevel(price: 99.95m, size: 2000m), new OrderBookLevel(price: 96m, size: 8334.375m)],
+                [new OrderBookLevel(price: 100.05m, size: 1m)]));
+        await PassSecondsAsync(count: 25);
+
+        OrderBookMinute minute = TakeSaved().SelectMany(minutes => minutes).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(minute.Samples, Is.EqualTo(60));
+            Assert.That(minute.BidDepths[4].Count, Is.EqualTo(20));
+            Assert.That(minute.BidDepths[4].Value, Is.EqualTo(1_000_000).Within(1e-6));
+            Assert.That(minute.BidReach.Count, Is.EqualTo(40));
+        });
     }
 
     [Test]
@@ -553,6 +630,48 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_minute_is_saved_after_its_end_with_its_samples_and_the_mean_of_each_value_over_them()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+
+        // A spread of 0.001 for the first 30 seconds of 09:00 and of 0.003 for the last 30.
+        Snapshot(subscription, "BTCUSDT", bid: 99.95m, ask: 100.05m);
+        await PassSecondsAsync(count: 30);
+        Snapshot(subscription, "BTCUSDT", bid: 99.85m, ask: 100.15m);
+        await PassSecondsAsync(count: 30);
+        List<IReadOnlyCollection<OrderBookMinute>> beforeTheEnd = TakeSaved();
+        await PassSecondsAsync(count: 5);
+
+        OrderBookMinute minute = TakeSaved().SelectMany(minutes => minutes).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforeTheEnd, Is.Empty);
+            Assert.That(minute.InstrumentId, Is.EqualTo(Btc.Id));
+            Assert.That(minute.Time, Is.EqualTo(Minute));
+            Assert.That(minute.Samples, Is.EqualTo(60));
+            Assert.That(minute.Spread.Value, Is.EqualTo(0.002).Within(1e-12));
+            Assert.That(minute.BidDepths.Select(depth => depth.Count), Is.All.EqualTo(60));
+        });
+    }
+
+    [Test]
+    public async Task A_minute_the_book_was_not_collected_in_has_no_row()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        await PassSecondsAsync(count: 60);
+
+        subscription.Lost(["BTCUSDT"]);
+        await PassSecondsAsync(count: 65);
+
+        Assert.That(TakeSaved().SelectMany(minutes => minutes).Select(minute => minute.Time), Is.EqualTo(new[] { Minute }));
+    }
+
+    [Test]
     public async Task A_quiet_book_stays_collected_and_is_sampled_every_second()
     {
         BybitHas(Btc);
@@ -563,6 +682,36 @@ public class OrderBookStreamBackgroundServiceTests
         await PassSecondsAsync(count: 180);
 
         Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 180)));
+    }
+
+    [Test]
+    public async Task A_save_of_minutes_that_fails_sends_the_same_minutes_at_the_next_save()
+    {
+        _sender.Send(Arg.Any<SaveOrderBookMinutesCommand>(), Arg.Any<CancellationToken>())
+            .Returns(
+                call =>
+                {
+                    Saved(call);
+
+                    return Task.FromException(new InvalidOperationException("Storage is down."));
+                },
+                Saved);
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        await PassSecondsAsync(count: 65);
+        List<IReadOnlyCollection<OrderBookMinute>> failed = TakeSaved();
+
+        await PassSecondsAsync(count: 5);
+
+        List<IReadOnlyCollection<OrderBookMinute>> again = TakeSaved();
+        Assert.Multiple(() =>
+        {
+            Assert.That(failed, Has.Count.EqualTo(1));
+            Assert.That(again, Has.Count.EqualTo(1));
+            Assert.That(again[0], Is.EqualTo(failed[0]));
+        });
     }
 
     [Test]

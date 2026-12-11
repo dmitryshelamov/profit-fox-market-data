@@ -63,7 +63,21 @@ internal sealed class OrderBookStreamBackgroundService(
     {
         metrics.CountBooks(() => _contracts.Values.Count(contract => contract.Book.IsCollected));
 
-        return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken));
+        return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken), SaveAsync(stoppingToken));
+    }
+
+    // Every SaveSeconds: what the samples gave since the last time.
+    private async Task SaveAsync(CancellationToken stoppingToken)
+    {
+        // Valid here: the app checks the settings when it starts.
+        OrderBookStreamSettings stream = settings.CurrentValue;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(stream.SaveSeconds), time, stoppingToken);
+
+            stream = settings.CurrentOrLastValid(stream, logger);
+        }
     }
 
     // Subscribes to what the catalog lists and is not subscribed to yet, again and again; the subscriptions end with the service.

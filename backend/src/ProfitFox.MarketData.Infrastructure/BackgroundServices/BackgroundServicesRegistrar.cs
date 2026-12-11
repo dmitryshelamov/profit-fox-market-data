@@ -118,6 +118,7 @@ internal static class BackgroundServicesRegistrar
             .Bind(configuration.GetSection(OrderBookStreamSettings.Section))
             .Validate(stream => OrderBookStreamSettings.Depths.Contains(stream.Depth), "OrderBookStream:Depth must be 200 or 1000.")
             .Validate(stream => stream.RefreshSeconds > 0, "OrderBookStream:RefreshSeconds must be above zero.")
+            .Validate(stream => stream.SaveSeconds > 0, "OrderBookStream:SaveSeconds must be above zero.")
             .ValidateOnStart();
         services.AddSingleton<OrderBookStreamMetrics>();
         services.AddHostedService<OrderBookStreamBackgroundService>();
