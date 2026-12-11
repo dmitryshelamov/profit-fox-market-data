@@ -131,6 +131,11 @@ public class OrderBookControllerTests
         });
     }
 
+    private static string MapUrl(Guid instrumentId, string interval, DateTimeOffset from, DateTimeOffset to)
+    {
+        return $"api/instruments/{instrumentId}/order-book/map?interval={interval}&from={from.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}&to={to.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}";
+    }
+
     private static string WallsUrl(Guid instrumentId, DateTimeOffset from, DateTimeOffset to, string? more = null)
     {
         string url = $"api/instruments/{instrumentId}/order-book/walls?from={from.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}&to={to.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}";
@@ -141,6 +146,29 @@ public class OrderBookControllerTests
     private Task SaveWallsAsync(params Wall[] walls)
     {
         return _walls.SaveAsync(walls, Hour.AddHours(5), CancellationToken.None);
+    }
+
+    [TestCase("map?from=2026-12-11T10:00:00Z&to=2026-12-11T11:00:00Z")]
+    [TestCase("map?interval=2h&from=2026-12-11T10:00:00Z&to=2026-12-11T12:00:00Z")]
+    public async Task A_read_of_the_map_without_an_interval_of_the_list_is_a_bad_request_that_names_them(string read)
+    {
+        HttpResponseMessage response = await _client.GetAsync($"api/instruments/{Linear.Id}/order-book/{read}");
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That(await response.Content.ReadAsStringAsync(), Does.Contain("5m, 15m, 1h, 4h, 1d"));
+        });
+    }
+
+    [TestCase("map?interval=1h&from=2026-12-11T11:00:00Z&to=2026-12-11T10:00:00Z")]
+    [TestCase("map?interval=1h&from=2026-12-11T10:30:00Z&to=2026-12-11T12:00:00Z")]
+    [TestCase("map?interval=5m&from=2026-12-11T10:00:00Z")]
+    public async Task A_window_of_the_map_the_API_cannot_give_is_a_bad_request(string read)
+    {
+        HttpResponseMessage response = await _client.GetAsync($"api/instruments/{Linear.Id}/order-book/{read}");
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
     }
 
     [TestCase("minTurnover=-1")]
@@ -364,6 +392,45 @@ public class OrderBookControllerTests
             Assert.That(told.Select(wall => wall.GetProperty("endedAt").ValueKind), Is.All.EqualTo(JsonValueKind.Null));
             Assert.That(told[2].GetProperty("side").GetString(), Is.EqualTo("bid"));
         });
+    }
+
+    [Test]
+    public async Task The_columns_of_the_map_come_as_json_on_rows_of_a_step_of_the_price()
+    {
+        await _services.GetRequiredService<IOrderBookMapRepository>().SaveAsync(
+            [OrderBookMapColumnGenerator.Generate(Linear.Id, Hour, bidFrom: 5470, bids: [120_000.4, 0, 80_000], askFrom: 5480, asks: [2000])],
+            CancellationToken.None);
+
+        JsonElement read = await _client.GetFromJsonAsync<JsonElement>(MapUrl(Linear.Id, "5m", Hour, Hour.AddHours(1)), Json);
+
+        JsonElement column = read.GetProperty("columns").EnumerateArray().Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.GetProperty("step").GetDecimal(), Is.EqualTo(0.001m));
+            Assert.That(column.GetProperty("time").GetDateTimeOffset(), Is.EqualTo(Hour));
+            Assert.That(column.GetProperty("samples").GetInt32(), Is.EqualTo(300));
+            Assert.That(column.GetProperty("bidFrom").GetInt32(), Is.EqualTo(5470));
+            Assert.That(column.GetProperty("bids").ToString(), Is.EqualTo("[120000,0,80000]"));
+            Assert.That(column.GetProperty("askFrom").GetInt32(), Is.EqualTo(5480));
+            Assert.That(column.GetProperty("asks").ToString(), Is.EqualTo("[2000]"));
+            Assert.That(read.GetProperty("continueFrom").ValueKind, Is.EqualTo(JsonValueKind.Null));
+        });
+    }
+
+    [Test]
+    public async Task The_map_of_an_instrument_the_catalog_does_not_have_is_not_found()
+    {
+        HttpResponseMessage response = await _client.GetAsync(MapUrl(Guid.NewGuid(), "5m", Hour, Hour.AddHours(1)));
+
+        Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+    }
+
+    [Test]
+    public async Task The_map_of_a_pair_whose_book_is_not_collected_is_an_empty_list()
+    {
+        JsonElement read = await _client.GetFromJsonAsync<JsonElement>(MapUrl(Spot.Id, "1h", Hour, Hour.AddHours(1)), Json);
+
+        Assert.That(read.GetProperty("columns").GetArrayLength(), Is.Zero);
     }
 
     [Test]

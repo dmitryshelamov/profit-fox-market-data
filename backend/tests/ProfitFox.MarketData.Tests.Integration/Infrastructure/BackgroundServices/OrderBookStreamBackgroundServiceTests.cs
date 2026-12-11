@@ -13,6 +13,8 @@ using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.Core;
 
+using ProfitFox.MarketData.Application.Commands.OrderBooks.BuildOrderBookMapColumns;
+using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMapColumns;
 using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMinutes;
 using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookWalls;
 using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
@@ -48,6 +50,7 @@ public class OrderBookStreamBackgroundServiceTests
         _samples = new ConcurrentQueue<(Guid, OrderBookSample)>();
         _saved = Channel.CreateUnbounded<SaveOrderBookMinutesCommand>();
         _savedWalls = Channel.CreateUnbounded<SaveOrderBookWallsCommand>();
+        _maps = new ConcurrentQueue<object>();
         _stored = [];
         _sender = Substitute.For<ISender>();
         BybitHas(Btc, Eth);
@@ -56,6 +59,8 @@ public class OrderBookStreamBackgroundServiceTests
         // Every save of minutes and of walls is recorded.
         _sender.Send(Arg.Any<SaveOrderBookMinutesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
         _sender.Send(Arg.Any<SaveOrderBookWallsCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
+        _sender.Send(Arg.Any<SaveOrderBookMapColumnsCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
+        _sender.Send(Arg.Any<BuildOrderBookMapColumnsCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
     }
 
     [TearDown]
@@ -108,6 +113,9 @@ public class OrderBookStreamBackgroundServiceTests
     private DateTimeOffset _saveDue;
     private Channel<SaveOrderBookMinutesCommand> _saved = null!;
     private Channel<SaveOrderBookWallsCommand> _savedWalls = null!;
+
+    // The saves and builds of the map, in the order they were sent.
+    private ConcurrentQueue<object> _maps = null!;
     private IReadOnlyList<StoredWall> _stored = null!;
     private ISender _sender = null!;
     private IConfigurationRoot _configuration = null!;
@@ -135,8 +143,8 @@ public class OrderBookStreamBackgroundServiceTests
         await WaitStartedAsync(Refresh);
         await WaitStartedAsync(Second);
         await WaitStartedAsync(Save);
-        _refreshDue = Start + Refresh;
-        _saveDue = Start + Save;
+        _refreshDue = _time.GetUtcNow() + Refresh;
+        _saveDue = _time.GetUtcNow() + Save;
     }
 
     private ServiceProvider Services(IConfiguration configuration)
@@ -206,6 +214,11 @@ public class OrderBookStreamBackgroundServiceTests
         if (call[0] is SaveOrderBookWallsCommand walls)
         {
             _savedWalls.Writer.TryWrite(walls);
+        }
+
+        if (call[0] is SaveOrderBookMapColumnsCommand or BuildOrderBookMapColumnsCommand)
+        {
+            _maps.Enqueue(call[0]!);
         }
 
         return Task.CompletedTask;
@@ -608,6 +621,31 @@ public class OrderBookStreamBackgroundServiceTests
             Assert.That(first.Ended, Is.True);
             Assert.That(second.Depth, Is.EqualTo(200));
             Assert.That(second.Symbols, Is.EquivalentTo(new[] { "BTCUSDT", "ETHUSDT" }));
+        });
+    }
+
+    [Test]
+    public async Task A_column_of_five_minutes_of_the_map_is_saved_after_its_period_with_the_mean_of_its_samples()
+    {
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        await PassUntilAsync(Minute.AddMinutes(5));
+        bool beforeTheSave = _maps.IsEmpty;
+
+        await PassUntilAsync(Minute.AddMinutes(5).AddSeconds(4));
+
+        OrderBookMapColumn column = _maps.OfType<SaveOrderBookMapColumnsCommand>().Single().Columns.Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforeTheSave, Is.True);
+            Assert.That(column.InstrumentId, Is.EqualTo(Btc.Id));
+            Assert.That(column.Interval, Is.EqualTo(MapInterval.FiveMinutes));
+            Assert.That(column.Time, Is.EqualTo(Minute));
+            Assert.That(column.Samples, Is.EqualTo(300));
+            Assert.That(column.ValueAt(OrderBookSide.Bid, OrderBookMapGrid.Row(99.9m)), Is.EqualTo(999).Within(1e-9));
+            Assert.That(column.ValueAt(OrderBookSide.Ask, OrderBookMapGrid.Row(100.1m)), Is.EqualTo(400.4).Within(1e-9));
         });
     }
 
@@ -1044,6 +1082,38 @@ public class OrderBookStreamBackgroundServiceTests
             Assert.That(subscription.Depth, Is.EqualTo(1000));
             Assert.That(subscription.Symbols, Is.EqualTo(new[] { "BTCUSDT" }));
             Assert.That(_stream.HasNext(), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task The_longer_columns_of_the_map_are_built_after_the_columns_of_five_minutes_at_the_ends_of_their_periods_and_not_before()
+    {
+        _time = new WatchedTimeProvider(new DateTimeOffset(year: 2026, month: 12, day: 11, hour: 23, minute: 44, second: 59, TimeSpan.Zero));
+        var midnight = new DateTimeOffset(year: 2026, month: 12, day: 12, hour: 0, minute: 0, second: 0, TimeSpan.Zero);
+        BybitHas(Btc);
+        await StartAsync();
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        await PassUntilAsync(midnight.AddSeconds(-1));
+        object[] beforeMidnight = [.. _maps];
+
+        await PassUntilAsync(midnight.AddSeconds(4));
+
+        object[] atMidnight = [.. _maps.Skip(beforeMidnight.Length)];
+        Assert.Multiple(() =>
+        {
+            Assert.That(beforeMidnight.OfType<BuildOrderBookMapColumnsCommand>(), Is.Empty);
+            Assert.That(atMidnight[0], Is.InstanceOf<SaveOrderBookMapColumnsCommand>());
+            Assert.That(
+                atMidnight.OfType<BuildOrderBookMapColumnsCommand>(),
+                Is.EquivalentTo(
+                    new[]
+                    {
+                        new BuildOrderBookMapColumnsCommand(MapInterval.FifteenMinutes, midnight.AddMinutes(-15)),
+                        new BuildOrderBookMapColumnsCommand(MapInterval.OneHour, midnight.AddHours(-1)),
+                        new BuildOrderBookMapColumnsCommand(MapInterval.FourHours, midnight.AddHours(-4)),
+                        new BuildOrderBookMapColumnsCommand(MapInterval.OneDay, midnight.AddDays(-1))
+                    }));
         });
     }
 }
