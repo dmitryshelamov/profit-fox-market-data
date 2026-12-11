@@ -27,6 +27,11 @@ internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderB
     /// </summary>
     public bool Detached { get; set; }
 
+    /// <summary>
+    ///     When its subscription ended the last time: its walls end as lost then if it leaves the catalog before a new one.
+    /// </summary>
+    public DateTimeOffset DetachedAt { get; set; }
+
     public OrderBookWalls Walls { get; } = walls;
 
     /// <summary>

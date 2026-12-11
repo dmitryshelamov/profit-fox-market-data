@@ -131,7 +131,13 @@ public sealed class OrderBookWalls : AggregateRoot
     /// </summary>
     public void Lose(DateTimeOffset time)
     {
-        throw new NotImplementedException();
+        foreach (((OrderBookSide side, decimal price) key, Wall wall) in _walls.ToArray())
+        {
+            End(key, wall.Close(WallEnd.Lost, _restored.GetValueOrDefault(key, time)), byLevel: false);
+        }
+
+        _restored.Clear();
+        _candidates.Clear();
     }
 
     /// <summary>
@@ -248,7 +254,8 @@ public sealed class OrderBookWalls : AggregateRoot
             {
                 var slot = (int)(gone % HourSeconds);
 
-                if (_seconds[slot] == gone - _epoch)
+                // An empty slot holds 0, which a second gone before the first sample would match.
+                if (_seconds[slot] != 0 && _seconds[slot] == gone - _epoch)
                 {
                     _seconds[slot] = 0;
                     _samples--;
@@ -425,6 +432,12 @@ public sealed class OrderBookWalls : AggregateRoot
         }
         else
         {
+            // One wall a price waits for its late trades: one that still waits is settled with the trades it had.
+            if (_closing.Remove(key, out (Wall Wall, bool ByLevel) waiting))
+            {
+                _ended.Add(waiting.ByLevel ? waiting.Wall.Close(waiting.Wall.EndedAt!.Value) : waiting.Wall);
+            }
+
             _closing[key] = (wall, byLevel);
         }
     }

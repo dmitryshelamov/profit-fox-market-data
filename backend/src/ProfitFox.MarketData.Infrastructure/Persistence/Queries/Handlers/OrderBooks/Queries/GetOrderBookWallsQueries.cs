@@ -45,6 +45,12 @@ internal static class GetOrderBookWallsQueries
                                     LIMIT @Limit
                                     """;
 
+    // A week before the window, or the first day of the calendar for a window that starts in its first week.
+    private static DateTimeOffset Oldest(DateTimeOffset from)
+    {
+        return from - DateTimeOffset.MinValue < LongestEndedWall ? DateTimeOffset.MinValue : from - LongestEndedWall;
+    }
+
     public static CommandDefinition Walls(Guid instrumentId, WallWindow window, DateTimeOffset now, int limit, CancellationToken cancellationToken)
     {
         return new CommandDefinition(
@@ -54,7 +60,7 @@ internal static class GetOrderBookWallsQueries
                 InstrumentId = instrumentId,
                 From = window.From.ToUniversalTime(),
                 To = window.To.ToUniversalTime(),
-                Oldest = (window.From - LongestEndedWall).ToUniversalTime(),
+                Oldest = Oldest(window.From).ToUniversalTime(),
                 window.MinTurnover,
                 window.MinSeconds,
                 Now = now.ToUniversalTime(),

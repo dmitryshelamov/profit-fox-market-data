@@ -35,9 +35,11 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     under the rules of the settings a contract was first subscribed to with. Every <see cref="OrderBookStreamSettings.SaveSeconds" />
 ///     the minutes that ended and the walls that changed are saved; a save that fails is sent again at the next one, with the walls as
 ///     they are then. Once after the start, before it subscribes, the collection reads the walls storage holds open: the ones of a
-///     contract it subscribes to go on from its first sample with a threshold, the ones of any other contract end as lost when they were
-///     saved the last time. A contract whose subscription ended, as the collection was turned off or Bybit did not take it again, keeps
-///     its walls: they are saved as they change and go on once it is subscribed to anew; its minute and its column end then. A stop of
+///     contract it subscribes to are checked against its first sample, each by the threshold it started with, the ones of any other
+///     contract end as lost when they were saved the last time. A contract whose subscription ended, as the collection was turned off or
+///     Bybit did not take it again, keeps its walls: they are saved as they change and go on once it is subscribed to anew; its minute and
+///     its column end then. If it left the catalog meanwhile, its walls end as lost when its subscription ended, at the next read of the
+///     catalog with Bybit on. A stop of
 ///     the app loses the samples of the minute that goes on and the walls that did not stand long enough to be stored. After each pass the
 ///     last sample of every collected book, its threshold and, once there is one, its walls are left for the book of now
 ///     (<see cref="LiveOrderBooks" />).
@@ -210,6 +212,7 @@ internal sealed class OrderBookStreamBackgroundService(
                 .Select(contract => (contract.Id, contract.Listing.Symbol))
         ];
         EndWallsOfNoContract(stored, [.. perpetuals.Select(contract => contract.Id)]);
+        LoseWallsOfDelisted([.. perpetuals.Select(contract => contract.Id)]);
 
         var rules = new WallRules(
             stream.WallShare,
@@ -304,6 +307,19 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
+    // The walls of a contract whose subscription ended and which left the catalog since end as lost when its subscription ended: it is
+    // not subscribed to again. They are saved with the walls of the contracts collected.
+    private void LoseWallsOfDelisted(HashSet<Guid> perpetuals)
+    {
+        foreach (OrderBookContract contract in _detached.Values.Where(contract => !perpetuals.Contains(contract.InstrumentId)))
+        {
+            lock (contract.Lock)
+            {
+                contract.Walls.Lose(contract.DetachedAt);
+            }
+        }
+    }
+
     // A contract whose subscription ended goes on with its walls and a new book; any other starts with the walls storage held open.
     private OrderBookContract Contract(Guid instrumentId, string symbol, int depth, WallRules rules, Dictionary<Guid, List<StoredWall>> stored)
     {
@@ -356,6 +372,7 @@ internal sealed class OrderBookStreamBackgroundService(
         lock (contract.Lock)
         {
             contract.Detached = true;
+            contract.DetachedAt = time.GetUtcNow();
             contract.Book.Lose();
             EndMinute(contract);
             EndMap(contract);
@@ -431,7 +448,8 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
-    // A pass over the books at every whole second. A pass that fails is logged, and the next one goes on.
+    // A pass over the books at every whole second. A contract whose pass fails is logged, and the other contracts and the next pass go
+    // on.
     private async Task SampleAsync(CancellationToken stoppingToken)
     {
         DateTimeOffset? last = null;
@@ -441,15 +459,7 @@ internal sealed class OrderBookStreamBackgroundService(
             DateTimeOffset second = NextSecond(time.GetUtcNow(), last);
             await time.DelayUntilAsync(second, stoppingToken);
 
-            try
-            {
-                Pass(second);
-            }
-            catch (Exception exception)
-            {
-                logger.LogError(exception, "The pass over the order books of {Second:O} failed.", second);
-            }
-
+            Pass(second);
             last = second;
         }
     }
@@ -460,69 +470,82 @@ internal sealed class OrderBookStreamBackgroundService(
 
         foreach (OrderBookContract contract in _contracts.Values)
         {
-            OrderBookSample? sample;
-            IReadOnlyList<Wall> refused = [];
-
-            lock (contract.Lock)
+            try
             {
-                if (contract.Detached)
-                {
-                    continue;
-                }
-
-                sample = contract.Book.Sample(second);
-
-                if (contract.Minute?.Time != MinuteRange.StartOfMinute(second))
-                {
-                    EndMinute(contract);
-                }
-
-                if (contract.Map?.Time != period)
-                {
-                    EndMap(contract);
-                }
-
-                if (sample is not null)
-                {
-                    contract.Minute = (contract.Minute ?? OrderBookMinute.Start(contract.InstrumentId, MinuteRange.StartOfMinute(second))).Add(sample);
-                    refused = contract.Walls.Observe(contract.Book, sample);
-                    (contract.Map ??= OrderBookMapAccumulator.Start(contract.InstrumentId, period)).Add(contract.Book, sample);
-
-                    // Under the lock, so a contract whose subscription ended meanwhile is never put back. The walls restored from storage wait
-                    // for a threshold to be checked against: until there is one, no wall stands.
-                    decimal? threshold = contract.Walls.Threshold;
-                    books.Publish(contract.InstrumentId, new LiveOrderBook(sample, threshold, threshold is null ? [] : contract.Walls.Open));
-                }
-                else
-                {
-                    books.Remove(contract.InstrumentId);
-                }
-
-                if (contract.Book.IsCrossed && !contract.Resubscribing)
-                {
-                    contract.Resubscribing = true;
-                    _crossed.Writer.TryWrite(contract);
-                    metrics.Resynced(books: 1);
-                }
+                Pass(contract, second, period);
             }
-
-            foreach (Wall wall in refused)
+            catch (Exception exception)
             {
-                logger.LogWarning(
-                    "The {Side} of {Symbol} at {Price} stood as a wall, but its side holds {Max} walls already; it is no wall.",
-                    wall.Side,
-                    contract.Symbol,
-                    wall.Price,
-                    contract.Walls.Rules.MaxPerSide);
-            }
-
-            if (sample is not null)
-            {
-                Sampled?.Invoke(contract.InstrumentId, sample);
+                logger.LogError(exception, "The pass over the order book of {Symbol} of {Second:O} failed.", contract.Symbol, second);
             }
         }
 
         BuildEnded(period);
+    }
+
+    // The pass over one book: its sample, its minute, its walls, its column and its book of now.
+    private void Pass(OrderBookContract contract, DateTimeOffset second, DateTimeOffset period)
+    {
+        OrderBookSample? sample;
+        IReadOnlyList<Wall> refused = [];
+
+        lock (contract.Lock)
+        {
+            if (contract.Detached)
+            {
+                return;
+            }
+
+            sample = contract.Book.Sample(second);
+
+            if (contract.Minute?.Time != MinuteRange.StartOfMinute(second))
+            {
+                EndMinute(contract);
+            }
+
+            if (contract.Map?.Time != period)
+            {
+                EndMap(contract);
+            }
+
+            if (sample is not null)
+            {
+                contract.Minute = (contract.Minute ?? OrderBookMinute.Start(contract.InstrumentId, MinuteRange.StartOfMinute(second))).Add(sample);
+                refused = contract.Walls.Observe(contract.Book, sample);
+                (contract.Map ??= OrderBookMapAccumulator.Start(contract.InstrumentId, period)).Add(contract.Book, sample);
+
+                // Under the lock, so a contract whose subscription ended meanwhile is never put back. A book with no threshold shows no
+                // walls, even the restored ones that go on.
+                decimal? threshold = contract.Walls.Threshold;
+                books.Publish(contract.InstrumentId, new LiveOrderBook(sample, threshold, threshold is null ? [] : contract.Walls.Open));
+            }
+            else
+            {
+                books.Remove(contract.InstrumentId);
+            }
+
+            if (contract.Book.IsCrossed && !contract.Resubscribing)
+            {
+                contract.Resubscribing = true;
+                _crossed.Writer.TryWrite(contract);
+                metrics.Resynced(books: 1);
+            }
+        }
+
+        foreach (Wall wall in refused)
+        {
+            logger.LogWarning(
+                "The {Side} of {Symbol} at {Price} stood as a wall, but its side holds {Max} walls already; it is no wall.",
+                wall.Side,
+                contract.Symbol,
+                wall.Price,
+                contract.Walls.Rules.MaxPerSide);
+        }
+
+        if (sample is not null)
+        {
+            Sampled?.Invoke(contract.InstrumentId, sample);
+        }
     }
 
     // The longer columns whose period ended with the five minutes before this one are built once the columns of five minutes this pass
