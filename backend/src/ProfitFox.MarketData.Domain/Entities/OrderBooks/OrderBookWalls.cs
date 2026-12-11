@@ -10,20 +10,37 @@ namespace ProfitFox.MarketData.Domain.Entities.OrderBooks;
 ///     <see cref="WallRules.MinDuration" />, from the first of those samples on, and ends on the sample where it is worth less than half
 ///     the threshold or is gone, as filled or cancelled, or where its price left a side not visible whole, as out of view. An ended wall
 ///     never opens again: the same level makes a new one. While the book is not collected the walls stay as they are; the first sample
-///     after it is again goes on with the ones whose level is still worth half the threshold, and ends the others as lost. Nothing of
-///     this is stored here: what storage should hold is taken with <see cref="TakeToSave" />.
+///     after it is again goes on with the ones whose level is still worth half the threshold, and ends the others as lost. The book and
+///     the trades come apart, so a trade of before the end of a wall that comes after it still counts for <see cref="LateTrades" />, and
+///     only then is the end of the wall settled, filled or cancelled. Nothing of this is stored here: what storage should hold is taken
+///     with <see cref="TakeToSave" />.
 /// </summary>
 public sealed class OrderBookWalls : AggregateRoot
 {
-    // The samples the threshold is the median of, and how often it is computed again.
-    private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
+    /// <summary>
+    ///     How long after its end a wall still takes the trades of before it.
+    /// </summary>
+    public static readonly TimeSpan LateTrades = TimeSpan.FromSeconds(5);
 
-    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
+    // The seconds of the hour the threshold is the median of, at most a sample each, and how often it is computed again.
+    private const int HourSeconds = 3600;
 
     private const int MinSamples = 60;
 
-    // The value of the visible book on each sample of the last hour, oldest first.
-    private readonly Queue<(DateTimeOffset Time, decimal Turnover)> _turnovers = new Queue<(DateTimeOffset, decimal)>();
+    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
+
+    // The median is sorted in a buffer of the thread, so a pass over the market allocates none.
+    [ThreadStatic]
+    private static double[]? Sorted;
+
+    // The value of the visible book on the sample of each second of the last hour, by the second modulo the hour, and the second each
+    // value is of, counted from just before the first sample; zero where no sample of the hour is.
+    private readonly double[] _turnovers = new double[HourSeconds];
+
+    private readonly int[] _seconds = new int[HourSeconds];
+
+    // The walls that ended a moment ago, by side and price, with whether their level went: a trade of before their end may still come.
+    private readonly Dictionary<(OrderBookSide Side, decimal Price), (Wall Wall, bool ByLevel)> _closing = [];
 
     // The walls that stand and the levels on their way to become walls, by side and price.
     private readonly Dictionary<(OrderBookSide Side, decimal Price), Wall> _walls = [];
@@ -38,7 +55,16 @@ public sealed class OrderBookWalls : AggregateRoot
 
     private readonly List<Wall> _ended = [];
 
-    private DateTimeOffset? _computedAt;
+    // The second just before the first sample, the second of the last one, and how many samples the hour holds.
+    private long? _epoch;
+
+    private long _lastSecond;
+
+    private int _samples;
+
+    // When the threshold is computed again: a minute after the last time, the first time sooner by a part of the minute of the
+    // contract's own, so the contracts that started together do not compute it in the same pass.
+    private DateTimeOffset? _computeAt;
 
     // The book was rebuilt, or the walls were restored: the next sample with a threshold checks them.
     private bool _toCheck;
@@ -104,6 +130,7 @@ public sealed class OrderBookWalls : AggregateRoot
     /// </summary>
     public IReadOnlyList<Wall> Observe(OrderBook book, OrderBookSample sample)
     {
+        Settle(sample.Time);
         Measure(sample);
 
         if (Threshold is not { } threshold)
@@ -126,7 +153,8 @@ public sealed class OrderBookWalls : AggregateRoot
 
     /// <summary>
     ///     Takes a trade of the contract: one at the price of a wall, or of a level on its way to become one, with its taker against it
-    ///     counts for it from its start on. Any other is let pass.
+    ///     counts for it from its start on, and for a wall that ended up to <see cref="LateTrades" /> ago, up to its end. Any other is let
+    ///     pass.
     /// </summary>
     public void Trade(decimal price, decimal size, bool takerIsBuyer, DateTimeOffset time)
     {
@@ -138,6 +166,10 @@ public sealed class OrderBookWalls : AggregateRoot
             _walls[key] = wall.Trade(size);
             _changed.Add(key);
         }
+        else if (_closing.TryGetValue(key, out (Wall Wall, bool ByLevel) closing) && time >= closing.Wall.StartedAt && time <= closing.Wall.EndedAt)
+        {
+            _closing[key] = (closing.Wall.Trade(size), closing.ByLevel);
+        }
         else if (_candidates.TryGetValue(key, out Wall? candidate) && time >= candidate.StartedAt)
         {
             _candidates[key] = candidate.Trade(size);
@@ -146,10 +178,12 @@ public sealed class OrderBookWalls : AggregateRoot
 
     /// <summary>
     ///     The walls storage should hold as they are now and does not: the ones that changed since their last save and stood
-    ///     <see cref="WallRules.KeepDuration" /> by <paramref name="now" />, the ones that ended since.
+    ///     <see cref="WallRules.KeepDuration" /> by <paramref name="now" />, the ones that ended since and were settled by then.
     /// </summary>
     public IReadOnlyList<Wall> TakeToSave(DateTimeOffset now)
     {
+        Settle(now);
+
         return
         [
             .. _changed.Select(key => _walls[key]).Where(wall => now - wall.StartedAt >= Rules.KeepDuration),
@@ -177,27 +211,78 @@ public sealed class OrderBookWalls : AggregateRoot
         }
     }
 
-    // The value of the book joins the hour, and the threshold is computed again once a minute: the first time as soon as the hour holds
-    // 60 samples.
+    // The value of the book joins the hour, the samples that left it are forgotten, and the threshold is computed again once a minute:
+    // the first time as soon as the hour holds 60 samples. An hour of fewer has none.
     private void Measure(OrderBookSample sample)
     {
-        _turnovers.Enqueue((sample.Time, sample.Turnover));
+        long second = sample.Time.ToUnixTimeSeconds();
+        _epoch ??= second - 1;
 
-        while (_turnovers.Peek().Time <= sample.Time - Hour)
-        {
-            _turnovers.Dequeue();
-        }
-
-        if (_turnovers.Count < MinSamples || sample.Time - _computedAt < Minute)
+        if (second <= _lastSecond)
         {
             return;
         }
 
-        decimal[] turnovers = [.. _turnovers.Select(turnover => turnover.Turnover).Order()];
-        int middle = turnovers.Length / 2;
-        decimal median = turnovers.Length % 2 == 1 ? turnovers[middle] : (turnovers[middle - 1] + turnovers[middle]) / 2;
-        Threshold = Rules.Share * median;
-        _computedAt = sample.Time;
+        // The seconds that left the hour since the last sample: all of them when it was an hour or more ago.
+        if (second - _lastSecond >= HourSeconds)
+        {
+            Array.Clear(_seconds);
+            _samples = 0;
+        }
+        else
+        {
+            for (long gone = _lastSecond - HourSeconds + 1; gone <= second - HourSeconds; gone++)
+            {
+                var slot = (int)(gone % HourSeconds);
+
+                if (_seconds[slot] == gone - _epoch)
+                {
+                    _seconds[slot] = 0;
+                    _samples--;
+                }
+            }
+        }
+
+        var at = (int)(second % HourSeconds);
+        _seconds[at] = (int)(second - _epoch.Value);
+        _turnovers[at] = (double)sample.Turnover;
+        _samples++;
+        _lastSecond = second;
+
+        if (_samples < MinSamples)
+        {
+            Threshold = null;
+            _computeAt = null;
+
+            return;
+        }
+
+        if (Threshold is not null && sample.Time < _computeAt)
+        {
+            return;
+        }
+
+        _computeAt = Threshold is null ? sample.Time.AddSeconds(1 + (uint)InstrumentId.GetHashCode() % 60) : sample.Time + Minute;
+        Threshold = Rules.Share * (decimal)Median();
+    }
+
+    private double Median()
+    {
+        double[] sorted = Sorted ??= new double[HourSeconds];
+        var count = 0;
+
+        for (var slot = 0; slot < HourSeconds; slot++)
+        {
+            if (_seconds[slot] != 0)
+            {
+                sorted[count++] = _turnovers[slot];
+            }
+        }
+
+        Array.Sort(sorted, index: 0, count);
+        int middle = count / 2;
+
+        return count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
     }
 
     // The first sample after a rebuild or a restart: a wall whose level is still worth half the threshold goes on, any other ended as
@@ -214,7 +299,7 @@ public sealed class OrderBookWalls : AggregateRoot
             }
             else
             {
-                End(key, wall.Close(WallEnd.Lost, _restored.GetValueOrDefault(key, sample.Time)));
+                End(key, wall.Close(WallEnd.Lost, _restored.GetValueOrDefault(key, sample.Time)), byLevel: false);
             }
         }
 
@@ -229,7 +314,7 @@ public sealed class OrderBookWalls : AggregateRoot
         {
             if (!book.Shows(key.side, key.price))
             {
-                End(key, wall.Close(WallEnd.OutOfView, sample.Time));
+                End(key, wall.Close(WallEnd.OutOfView, sample.Time), byLevel: false);
 
                 continue;
             }
@@ -239,7 +324,7 @@ public sealed class OrderBookWalls : AggregateRoot
 
             if (size * key.price < threshold / 2)
             {
-                End(key, seen.Close(sample.Time));
+                End(key, seen.Close(sample.Time), byLevel: true);
             }
             else
             {
@@ -309,15 +394,41 @@ public sealed class OrderBookWalls : AggregateRoot
         }
     }
 
-    // A wall that ended goes to storage if it stood long enough to be kept, or is there already as one restored from it.
-    private void End((OrderBookSide, decimal) key, Wall wall)
+    // A wall that ended goes to storage if it stood long enough to be kept, or is there already as one restored from it: a lost one at
+    // once, any other once the trades of before its end had their time to come.
+    private void End((OrderBookSide, decimal) key, Wall wall, bool byLevel)
     {
         _walls.Remove(key);
         _changed.Remove(key);
 
-        if (wall.EndedAt - wall.StartedAt >= Rules.KeepDuration || _restored.ContainsKey(key))
+        if (wall.EndedAt - wall.StartedAt < Rules.KeepDuration && !_restored.ContainsKey(key))
+        {
+            return;
+        }
+
+        if (wall.End == WallEnd.Lost)
         {
             _ended.Add(wall);
+        }
+        else
+        {
+            _closing[key] = (wall, byLevel);
+        }
+    }
+
+    // The walls whose late trades had their time by now are settled: a wall whose level went ends filled or cancelled by what the trades
+    // took.
+    private void Settle(DateTimeOffset now)
+    {
+        if (_closing.Count == 0)
+        {
+            return;
+        }
+
+        foreach (((OrderBookSide, decimal) key, (Wall wall, bool byLevel)) in _closing.Where(closing => now - closing.Value.Wall.EndedAt >= LateTrades).ToArray())
+        {
+            _closing.Remove(key);
+            _ended.Add(byLevel ? wall.Close(wall.EndedAt!.Value) : wall);
         }
     }
 }

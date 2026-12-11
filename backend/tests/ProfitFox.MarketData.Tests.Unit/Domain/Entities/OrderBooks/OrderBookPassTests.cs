@@ -107,17 +107,19 @@ public class OrderBookPassTests
         OrderBookWalls[] walls = [.. books.Select(_ => OrderBookWalls.Create(Guid.NewGuid(), rules))];
         OrderBookMapAccumulator[] maps = [.. books.Select(_ => OrderBookMapAccumulator.Start(Guid.NewGuid(), Second))];
 
-        // An hour of samples a second, of a small book, so the hour fills fast.
-        var small = OrderBook.Create(Depth);
-        small.Snapshot([new OrderBookLevel(price: 99m, size: 1000m)], [new OrderBookLevel(price: 101m, size: 1000m)]);
-
-        for (var second = 0; second < 3600; second++)
+        // An hour of samples a second, of a book of two levels worth as much as the full one, so the hour fills fast and the threshold is
+        // the one of the full book.
+        for (var contract = 0; contract < Contracts; contract++)
         {
-            OrderBookSample sample = small.Sample(Second.AddSeconds(second))!;
+            OrderBookSample full = books[contract].Sample(Second)!;
+            var small = OrderBook.Create(Depth);
+            small.Snapshot(
+                [new OrderBookLevel(full.Bid, full.Turnover / 2 / full.Bid)],
+                [new OrderBookLevel(full.Ask, full.Turnover / 2 / full.Ask)]);
 
-            foreach (OrderBookWalls contract in walls)
+            for (var second = 0; second < 3600; second++)
             {
-                contract.Observe(small, sample);
+                walls[contract].Observe(small, small.Sample(Second.AddSeconds(second))!);
             }
         }
 
