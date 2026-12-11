@@ -325,6 +325,19 @@ public class OrderBookStreamBackgroundServiceTests
         subscription.Updated(new BybitOrderBookUpdate(symbol, IsSnapshot: false, _time.GetUtcNow(), bids, asks));
     }
 
+    // The symbols resubscribed so far, once there is one: the resubscribing goes on apart from the passes.
+    private static async Task<string[]> ResubscribedAsync(Subscription subscription)
+    {
+        DateTime until = DateTime.UtcNow + Patience;
+
+        while (subscription.Resubscribed.IsEmpty && DateTime.UtcNow < until)
+        {
+            await Task.Delay(millisecondsDelay: 10);
+        }
+
+        return [.. subscription.Resubscribed];
+    }
+
     private IReadOnlyList<FakeLogRecord> Logged(LogLevel level)
     {
         return [.. _services!.GetFakeLogCollector().GetSnapshot().Where(record => record.Level == level)];
@@ -540,7 +553,7 @@ public class OrderBookStreamBackgroundServiceTests
 
         Change(subscription, "BTCUSDT", [new OrderBookLevel(price: 100.2m, size: 3m)], []);
         await PassSecondsAsync(count: 3);
-        string[] resubscribed = [.. subscription.Resubscribed];
+        string[] resubscribed = await ResubscribedAsync(subscription);
         Snapshot(subscription, "BTCUSDT", bid: 100.0m, ask: 100.1m);
         await PassSecondsAsync();
 
@@ -1028,10 +1041,11 @@ public class OrderBookStreamBackgroundServiceTests
 
         Change(subscription, "BTCUSDT", [new OrderBookLevel(price: 100.2m, size: 3m)], []);
         await PassSecondsAsync(count: 5);
+        string[] resubscribed = await ResubscribedAsync(subscription);
 
         Assert.Multiple(() =>
         {
-            Assert.That(subscription.Resubscribed, Is.EqualTo(new[] { "BTCUSDT" }));
+            Assert.That(resubscribed, Is.EqualTo(new[] { "BTCUSDT" }));
             Assert.That(SampledAt(Eth), Is.EqualTo(Seconds(Minute, count: 5)));
         });
     }

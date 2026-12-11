@@ -4,8 +4,10 @@ using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 
 /// <summary>
-///     A contract the collection of order books is subscribed to, with what the collection keeps of it in memory. The messages of its
-///     stream and the passes over the books use it on threads of their own: each takes it under its lock.
+///     A contract the collection of order books is subscribed to, or was, with what the collection keeps of it in memory. The messages of
+///     its stream, the passes over the books, the trades and the saving use it on threads of their own: each takes it under its lock. A
+///     contract whose subscription ended keeps its walls, which are saved as before and go on once it is subscribed to anew, with a new
+///     book.
 /// </summary>
 internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderBook book, OrderBookWalls walls)
 {
@@ -15,7 +17,15 @@ internal sealed class OrderBookContract(Guid instrumentId, string symbol, OrderB
 
     public string Symbol { get; } = symbol;
 
-    public OrderBook Book { get; } = book;
+    /// <summary>
+    ///     The book of the subscription of now; a new one for each subscription.
+    /// </summary>
+    public OrderBook Book { get; set; } = book;
+
+    /// <summary>
+    ///     Its subscription ended: the passes leave it out until it is subscribed to anew.
+    /// </summary>
+    public bool Detached { get; set; }
 
     public OrderBookWalls Walls { get; } = walls;
 

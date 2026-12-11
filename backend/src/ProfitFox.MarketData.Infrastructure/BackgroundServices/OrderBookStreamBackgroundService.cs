@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Threading.Channels;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -27,19 +28,23 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     a pass sees all of them at one moment. It reads the catalog again every <see cref="OrderBookStreamSettings.RefreshSeconds" /> for
 ///     the contracts listed since and the ones Bybit did not take, and the settings with it: turned off, the collection ends its
 ///     subscriptions; with another depth, it subscribes to every contract anew. A book crossed on two samples in a row is subscribed to
-///     again for a new snapshot. A delisted contract stays subscribed until the app restarts.
+///     again for a new snapshot, apart from the passes, so a Bybit slow to answer holds none of them. A delisted contract stays
+///     subscribed until the app restarts.
 ///     The samples of each minute make a minute of the book, the mean of each value over them, which ends with its minute or with the
 ///     subscription. The samples and the trades the stream of candles hears find the walls of each book (<see cref="OrderBookWalls" />),
-///     under the rules of the settings a contract was subscribed to with. Every <see cref="OrderBookStreamSettings.SaveSeconds" /> the
-///     minutes that ended and the walls that changed are saved; a save that fails is sent again at the next one, with the walls as they
-///     are then. Before it subscribes, the collection reads the walls storage holds open: the ones of a contract it subscribes to go on
-///     from its first sample with a threshold, the ones of any other contract end as lost when they were saved the last time. A stop of
+///     under the rules of the settings a contract was first subscribed to with. Every <see cref="OrderBookStreamSettings.SaveSeconds" />
+///     the minutes that ended and the walls that changed are saved; a save that fails is sent again at the next one, with the walls as
+///     they are then. Once after the start, before it subscribes, the collection reads the walls storage holds open: the ones of a
+///     contract it subscribes to go on from its first sample with a threshold, the ones of any other contract end as lost when they were
+///     saved the last time. A contract whose subscription ended, as the collection was turned off or Bybit did not take it again, keeps
+///     its walls: they are saved as they change and go on once it is subscribed to anew; its minute and its column end then. A stop of
 ///     the app loses the samples of the minute that goes on and the walls that did not stand long enough to be stored. After each pass the
-///     last sample of every collected book, its threshold and its walls are left for the book of now (<see cref="LiveOrderBooks" />).
+///     last sample of every collected book, its threshold and, once there is one, its walls are left for the book of now
+///     (<see cref="LiveOrderBooks" />).
 ///     The samples of each five minutes make a column of the map of the book (<see cref="OrderBookMapAccumulator" />), saved with the
 ///     minutes; when a period of 15 minutes, an hour, four hours or a day ends, its columns are built from the stored columns of five
 ///     minutes once those are saved. A stop of the app loses the samples of the five minutes that go on, and a period that ends while
-///     the app is stopped is not built.
+///     the app is stopped is not built. A failure of a pass or of a save is logged, and the next one goes on.
 /// </summary>
 internal sealed class OrderBookStreamBackgroundService(
     IServiceScopeFactory scopes,
@@ -61,13 +66,16 @@ internal sealed class OrderBookStreamBackgroundService(
     // The contracts subscribed to, by symbol. The pass, the saving and the trades read them while a read of the catalog adds to them.
     private readonly ConcurrentDictionary<string, OrderBookContract> _contracts = new ConcurrentDictionary<string, OrderBookContract>();
 
+    // The contracts whose subscription ended, by instrument, with the walls they keep until they are subscribed to anew.
+    private readonly ConcurrentDictionary<Guid, OrderBookContract> _detached = new ConcurrentDictionary<Guid, OrderBookContract>();
+
     // The subscriptions, which the read of the catalog and the resubscribing of crossed books change one at a time.
     private readonly List<IBybitOrderBookSubscription> _subscriptions = [];
 
     private readonly SemaphoreSlim _subscribing = new SemaphoreSlim(initialCount: 1, maxCount: 1);
 
-    // The contracts whose books the last pass found crossed, to subscribe to again.
-    private readonly ConcurrentQueue<OrderBookContract> _crossed = new ConcurrentQueue<OrderBookContract>();
+    // The contracts whose books a pass found crossed, to subscribe to again apart from the passes.
+    private readonly Channel<OrderBookContract> _crossed = Channel.CreateUnbounded<OrderBookContract>();
 
     // The minutes that ended since the last save; the pass adds to them, the saving takes them.
     private readonly ConcurrentQueue<OrderBookMinute> _endedMinutes = new ConcurrentQueue<OrderBookMinute>();
@@ -89,11 +97,10 @@ internal sealed class OrderBookStreamBackgroundService(
     // The walls storage held open whose contract nothing collects; the read of the catalog adds to them, the saving takes them.
     private readonly ConcurrentQueue<Wall> _lostWalls = new ConcurrentQueue<Wall>();
 
-    // Those of them not stored yet, which only the saving reads.
-    private readonly List<Wall> _unsavedLostWalls = [];
+    // Those of them not stored yet, by the key of a stored wall, which only the saving reads.
+    private readonly Dictionary<(Guid InstrumentId, DateTimeOffset StartedAt, OrderBookSide Side, decimal Price), Wall> _unsavedLostWalls = [];
 
-    // The walls storage holds open, by contract, until the contract is subscribed to; null until they are read, again after the
-    // subscriptions ended.
+    // The walls storage holds open, by contract, until the contract is subscribed to; read once, before the first subscription.
     private Dictionary<Guid, List<StoredWall>>? _storedWalls;
 
     // The depth of the subscriptions there are.
@@ -118,7 +125,19 @@ internal sealed class OrderBookStreamBackgroundService(
         metrics.CountBooks(() => _contracts.Values.Count(contract => contract.Book.IsCollected));
         trades.Listen(Traded);
 
-        return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken), SaveAsync(stoppingToken));
+        return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken), ResubscribeCrossedAsync(stoppingToken), SaveAsync(stoppingToken));
+    }
+
+    /// <summary>
+    ///     The whole second of UTC to sample at after <paramref name="now" />, and after <paramref name="last" />, the second sampled last:
+    ///     a timer may wake a little before its moment, and the second it woke for is not sampled twice. A pass that took longer than a
+    ///     second leaves out the seconds it took.
+    /// </summary>
+    internal static DateTimeOffset NextSecond(DateTimeOffset now, DateTimeOffset? last)
+    {
+        DateTimeOffset next = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero).Add(Second);
+
+        return last is { } sampled && next <= sampled ? sampled.Add(Second) : next;
     }
 
     // Subscribes to what the catalog lists and is not subscribed to yet, again and again; the subscriptions end with the service.
@@ -145,6 +164,10 @@ internal sealed class OrderBookStreamBackgroundService(
                         await SubscribeToBybitAsync(stream, stoppingToken);
                     }
                 }
+                catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogError(exception, "A read of the catalog for the order books failed; it is tried again later.");
+                }
                 finally
                 {
                     _subscribing.Release();
@@ -162,8 +185,8 @@ internal sealed class OrderBookStreamBackgroundService(
     }
 
     // One subscription for the listed perpetual contracts quoted in USDT not subscribed to yet: all of them at the first read, later
-    // only the ones listed since and the ones Bybit did not take. Nothing is subscribed to until the walls storage holds open are read,
-    // nor while the catalog cannot be read.
+    // only the ones listed since, the ones Bybit did not take and the ones whose subscription ended. Nothing is subscribed to until the
+    // walls storage holds open are read, nor while the catalog cannot be read.
     private async Task SubscribeToBybitAsync(OrderBookStreamSettings stream, CancellationToken stoppingToken)
     {
         if (await StoredWallsAsync(stoppingToken) is not { } stored)
@@ -219,7 +242,13 @@ internal sealed class OrderBookStreamBackgroundService(
 
             foreach (OrderBookContract contract in listed.Values)
             {
+                lock (contract.Lock)
+                {
+                    contract.Detached = false;
+                }
+
                 _contracts[contract.Symbol] = contract;
+                _detached.TryRemove(contract.InstrumentId, out _);
                 stored.Remove(contract.InstrumentId);
             }
 
@@ -239,8 +268,8 @@ internal sealed class OrderBookStreamBackgroundService(
         return listing is { Category: BybitCategory.Linear, ContractType: BybitContractType.LinearPerpetual, QuoteAsset: Usdt };
     }
 
-    // The walls storage holds open, read once before the first subscription and again after the subscriptions ended; null when they
-    // cannot be read, which is logged.
+    // The walls storage holds open, read once before the first subscription; null when they cannot be read, which is logged. The walls of
+    // a contract whose subscription ended stay in memory, so they are not read again.
     private async Task<Dictionary<Guid, List<StoredWall>>?> StoredWallsAsync(CancellationToken stoppingToken)
     {
         if (_storedWalls is not null)
@@ -275,8 +304,20 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
-    private static OrderBookContract Contract(Guid instrumentId, string symbol, int depth, WallRules rules, Dictionary<Guid, List<StoredWall>> stored)
+    // A contract whose subscription ended goes on with its walls and a new book; any other starts with the walls storage held open.
+    private OrderBookContract Contract(Guid instrumentId, string symbol, int depth, WallRules rules, Dictionary<Guid, List<StoredWall>> stored)
     {
+        if (_detached.TryGetValue(instrumentId, out OrderBookContract? detached))
+        {
+            lock (detached.Lock)
+            {
+                detached.Book = OrderBook.Create(depth);
+                detached.Resubscribing = false;
+            }
+
+            return detached;
+        }
+
         var walls = OrderBookWalls.Create(instrumentId, rules);
 
         if (stored.TryGetValue(instrumentId, out List<StoredWall>? open))
@@ -287,8 +328,7 @@ internal sealed class OrderBookStreamBackgroundService(
         return new OrderBookContract(instrumentId, symbol, OrderBook.Create(depth), walls);
     }
 
-    // Ends the subscriptions and forgets the contracts, so they are subscribed to anew when Bybit is on again, after the walls storage
-    // holds open are read again.
+    // Ends the subscriptions; the contracts keep their walls, and are subscribed to anew when Bybit is on again.
     private async Task UnsubscribeAsync()
     {
         foreach (IBybitOrderBookSubscription subscription in _subscriptions)
@@ -298,19 +338,31 @@ internal sealed class OrderBookStreamBackgroundService(
 
         _subscriptions.Clear();
 
-        foreach (OrderBookContract contract in _contracts.Values)
+        foreach (string symbol in _contracts.Keys)
         {
-            lock (contract.Lock)
-            {
-                contract.Book.Lose();
-                EndMinute(contract);
-                EndMap(contract);
-            }
+            Detach(symbol);
+        }
+    }
+
+    // The contract is subscribed to no more: its book is not collected, its minute and its column end, the book of now has it no more,
+    // and its walls wait for a new subscription.
+    private void Detach(string symbol)
+    {
+        if (!_contracts.TryRemove(symbol, out OrderBookContract? contract))
+        {
+            return;
         }
 
-        _contracts.Clear();
-        books.Clear();
-        _storedWalls = null;
+        lock (contract.Lock)
+        {
+            contract.Detached = true;
+            contract.Book.Lose();
+            EndMinute(contract);
+            EndMap(contract);
+            books.Remove(contract.InstrumentId);
+        }
+
+        _detached[contract.InstrumentId] = contract;
     }
 
     // Called on the threads of the stream. A snapshot of a book that is not collected rebuilds it, and its walls are checked against
@@ -379,19 +431,7 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
-    /// <summary>
-    ///     The whole second of UTC to sample at after <paramref name="now" />, and after <paramref name="last" />, the second sampled last:
-    ///     a timer may wake a little before its moment, and the second it woke for is not sampled twice. A pass that took longer than a
-    ///     second leaves out the seconds it took.
-    /// </summary>
-    internal static DateTimeOffset NextSecond(DateTimeOffset now, DateTimeOffset? last)
-    {
-        DateTimeOffset next = new DateTimeOffset(now.UtcTicks - now.UtcTicks % TimeSpan.TicksPerSecond, TimeSpan.Zero).Add(Second);
-
-        return last is { } sampled && next <= sampled ? sampled.Add(Second) : next;
-    }
-
-    // A pass over the books at every whole second, and the subscriptions of the crossed ones made again after it.
+    // A pass over the books at every whole second. A pass that fails is logged, and the next one goes on.
     private async Task SampleAsync(CancellationToken stoppingToken)
     {
         DateTimeOffset? last = null;
@@ -401,9 +441,16 @@ internal sealed class OrderBookStreamBackgroundService(
             DateTimeOffset second = NextSecond(time.GetUtcNow(), last);
             await time.DelayUntilAsync(second, stoppingToken);
 
-            Pass(second);
+            try
+            {
+                Pass(second);
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "The pass over the order books of {Second:O} failed.", second);
+            }
+
             last = second;
-            await ResubscribeCrossedAsync(stoppingToken);
         }
     }
 
@@ -415,10 +462,14 @@ internal sealed class OrderBookStreamBackgroundService(
         {
             OrderBookSample? sample;
             IReadOnlyList<Wall> refused = [];
-            LiveOrderBook? live = null;
 
             lock (contract.Lock)
             {
+                if (contract.Detached)
+                {
+                    continue;
+                }
+
                 sample = contract.Book.Sample(second);
 
                 if (contract.Minute?.Time != MinuteRange.StartOfMinute(second))
@@ -436,13 +487,21 @@ internal sealed class OrderBookStreamBackgroundService(
                     contract.Minute = (contract.Minute ?? OrderBookMinute.Start(contract.InstrumentId, MinuteRange.StartOfMinute(second))).Add(sample);
                     refused = contract.Walls.Observe(contract.Book, sample);
                     (contract.Map ??= OrderBookMapAccumulator.Start(contract.InstrumentId, period)).Add(contract.Book, sample);
-                    live = new LiveOrderBook(sample, contract.Walls.Threshold, contract.Walls.Open);
+
+                    // Under the lock, so a contract whose subscription ended meanwhile is never put back. The walls restored from storage wait
+                    // for a threshold to be checked against: until there is one, no wall stands.
+                    decimal? threshold = contract.Walls.Threshold;
+                    books.Publish(contract.InstrumentId, new LiveOrderBook(sample, threshold, threshold is null ? [] : contract.Walls.Open));
+                }
+                else
+                {
+                    books.Remove(contract.InstrumentId);
                 }
 
                 if (contract.Book.IsCrossed && !contract.Resubscribing)
                 {
                     contract.Resubscribing = true;
-                    _crossed.Enqueue(contract);
+                    _crossed.Writer.TryWrite(contract);
                     metrics.Resynced(books: 1);
                 }
             }
@@ -455,15 +514,6 @@ internal sealed class OrderBookStreamBackgroundService(
                     contract.Symbol,
                     wall.Price,
                     contract.Walls.Rules.MaxPerSide);
-            }
-
-            if (live is not null)
-            {
-                books.Publish(contract.InstrumentId, live);
-            }
-            else
-            {
-                books.Remove(contract.InstrumentId);
             }
 
             if (sample is not null)
@@ -490,6 +540,16 @@ internal sealed class OrderBookStreamBackgroundService(
         _mapPeriod = period;
     }
 
+    // Under the lock of the contract: its minute is over, by its end or by the end of the subscription.
+    private void EndMinute(OrderBookContract contract)
+    {
+        if (contract.Minute is { } minute)
+        {
+            _endedMinutes.Enqueue(minute);
+            contract.Minute = null;
+        }
+    }
+
     // Under the lock of the contract: its column of five minutes is over, by its end or by the end of the subscription.
     private void EndMap(OrderBookContract contract)
     {
@@ -501,62 +561,60 @@ internal sealed class OrderBookStreamBackgroundService(
         contract.Map = null;
     }
 
-    // Under the lock of the contract: its minute is over, by its end or by the end of the subscription.
-    private void EndMinute(OrderBookContract contract)
-    {
-        if (contract.Minute is { } minute)
-        {
-            _endedMinutes.Enqueue(minute);
-            contract.Minute = null;
-        }
-    }
-
-    // A book crossed on two samples in a row lost a change Bybit did not tell of: a new subscription brings a new snapshot. When Bybit
-    // refuses it, the contracts that lost their subscription with it are forgotten, and the next read of the catalog subscribes to them.
+    // A book crossed on two samples in a row lost a change Bybit did not tell of: a new subscription brings a new snapshot. It is made
+    // apart from the passes, which go on while Bybit answers. When Bybit refuses it, the contracts that lost their subscription with it
+    // are detached, and the next read of the catalog subscribes to them.
     private async Task ResubscribeCrossedAsync(CancellationToken stoppingToken)
     {
-        while (_crossed.TryDequeue(out OrderBookContract? contract))
+        try
         {
-            logger.LogWarning("The order book of {Symbol} was crossed on two samples in a row; it is subscribed to again.", contract.Symbol);
-
-            await _subscribing.WaitAsync(stoppingToken);
-
-            try
+            await foreach (OrderBookContract contract in _crossed.Reader.ReadAllAsync(stoppingToken))
             {
-                if (_subscriptions.FirstOrDefault(subscription => subscription.Symbols.Contains(contract.Symbol)) is not { } subscription)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    await subscription.ResubscribeAsync(contract.Symbol, stoppingToken);
-                }
-                catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
-                {
-                    logger.LogError(exception, "Subscribing to the order book of {Symbol} again failed; it is tried again later.", contract.Symbol);
-                    ForgetUnsubscribed();
-                }
+                logger.LogWarning("The order book of {Symbol} was crossed on two samples in a row; it is subscribed to again.", contract.Symbol);
+                await ResubscribeAsync(contract, stoppingToken);
             }
-            finally
-            {
-                _subscribing.Release();
-            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // The service stops.
         }
     }
 
-    // Forgets the contracts no subscription has among its symbols any more.
-    private void ForgetUnsubscribed()
+    private async Task ResubscribeAsync(OrderBookContract contract, CancellationToken stoppingToken)
+    {
+        await _subscribing.WaitAsync(stoppingToken);
+
+        try
+        {
+            if (_subscriptions.FirstOrDefault(subscription => subscription.Symbols.Contains(contract.Symbol)) is { } subscription)
+            {
+                await subscription.ResubscribeAsync(contract.Symbol, stoppingToken);
+            }
+        }
+        catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "Subscribing to the order book of {Symbol} again failed; it is tried again later.", contract.Symbol);
+            DetachUnsubscribed();
+        }
+        finally
+        {
+            _subscribing.Release();
+        }
+    }
+
+    // Detaches the contracts no subscription has among its symbols any more.
+    private void DetachUnsubscribed()
     {
         HashSet<string> subscribed = [.. _subscriptions.SelectMany(subscription => subscription.Symbols)];
 
         foreach (string symbol in _contracts.Keys.Where(symbol => !subscribed.Contains(symbol)))
         {
-            _contracts.TryRemove(symbol, out _);
+            Detach(symbol);
         }
     }
 
-    // Every SaveSeconds: what the samples gave since the last time.
+    // Every SaveSeconds: what the samples gave since the last time. A save that fails in a way it does not handle itself is logged, and
+    // the next one goes on.
     private async Task SaveAsync(CancellationToken stoppingToken)
     {
         // Valid here: the app checks the settings when it starts.
@@ -566,9 +624,16 @@ internal sealed class OrderBookStreamBackgroundService(
         {
             await Task.Delay(TimeSpan.FromSeconds(stream.SaveSeconds), time, stoppingToken);
 
-            await SaveMinutesAsync(stoppingToken);
-            await SaveWallsAsync(stoppingToken);
-            await SaveMapAsync(stoppingToken);
+            try
+            {
+                await SaveMinutesAsync(stoppingToken);
+                await SaveWallsAsync(stoppingToken);
+                await SaveMapAsync(stoppingToken);
+            }
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(exception, "A save of the order books failed; it is tried again at the next save.");
+            }
 
             stream = settings.CurrentOrLastValid(stream, logger);
         }
@@ -600,20 +665,21 @@ internal sealed class OrderBookStreamBackgroundService(
         }
     }
 
-    // The walls storage should hold as they are now, in one statement. A save that fails is logged; the walls stay to save, and the next
-    // save sends them as they are then: a stored wall is replaced, so none is stored twice.
+    // The walls storage should hold as they are now, of the contracts subscribed to and of the ones whose subscription ended, in one
+    // statement, a wall once by its key. A save that fails is logged; the walls stay to save, and the next save sends them as they are
+    // then: a stored wall is replaced, so none is stored twice.
     private async Task SaveWallsAsync(CancellationToken stoppingToken)
     {
         DateTimeOffset now = time.GetUtcNow();
 
-        while (_lostWalls.TryDequeue(out Wall? wall))
+        while (_lostWalls.TryDequeue(out Wall? lost))
         {
-            _unsavedLostWalls.Add(wall);
+            _unsavedLostWalls[Key(lost)] = lost;
         }
 
         var taken = new List<(OrderBookContract Contract, IReadOnlyList<Wall> Walls)>();
 
-        foreach (OrderBookContract contract in _contracts.Values)
+        foreach (OrderBookContract contract in _contracts.Values.Concat(_detached.Values).Distinct())
         {
             lock (contract.Lock)
             {
@@ -626,17 +692,22 @@ internal sealed class OrderBookStreamBackgroundService(
             }
         }
 
-        Wall[] all = [.. _unsavedLostWalls, .. taken.SelectMany(contract => contract.Walls)];
+        var all = new Dictionary<(Guid, DateTimeOffset, OrderBookSide, decimal), Wall>(_unsavedLostWalls);
 
-        if (all.Length == 0)
+        foreach (Wall wall in taken.SelectMany(contract => contract.Walls))
+        {
+            all[Key(wall)] = wall;
+        }
+
+        if (all.Count == 0)
         {
             return;
         }
 
         try
         {
-            await scopes.SendAsync(new SaveOrderBookWallsCommand(all, now), stoppingToken);
-            logger.LogDebug("Saved {Walls} walls of the order books of Bybit.", all.Length);
+            await scopes.SendAsync(new SaveOrderBookWallsCommand([.. all.Values], now), stoppingToken);
+            logger.LogDebug("Saved {Walls} walls of the order books of Bybit.", all.Count);
             _unsavedLostWalls.Clear();
 
             foreach ((OrderBookContract contract, IReadOnlyList<Wall> walls) in taken)
@@ -649,8 +720,14 @@ internal sealed class OrderBookStreamBackgroundService(
         }
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
-            logger.LogError(exception, "Saving {Walls} walls of the order books failed; they are saved as they are then at the next save.", all.Length);
+            logger.LogError(exception, "Saving {Walls} walls of the order books failed; they are saved as they are then at the next save.", all.Count);
         }
+    }
+
+    // A wall is stored by its contract, start, side and price.
+    private static (Guid, DateTimeOffset, OrderBookSide, decimal) Key(Wall wall)
+    {
+        return (wall.InstrumentId, wall.StartedAt, wall.Side, wall.Price);
     }
 
     // The columns of five minutes that ended, then the longer columns whose period ended with them, each in a scope of its own. The builds
