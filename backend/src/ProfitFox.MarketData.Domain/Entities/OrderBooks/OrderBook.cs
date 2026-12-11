@@ -186,6 +186,28 @@ public sealed class OrderBook : AggregateRoot
         }
     }
 
+    /// <summary>
+    ///     Gives <paramref name="visit" /> the price and size of every level of the side no farther than <paramref name="share" /> of
+    ///     <paramref name="mid" /> from it, the best first.
+    /// </summary>
+    public void VisitNear(OrderBookSide side, decimal mid, decimal share, Action<decimal, decimal> visit)
+    {
+        SortedList<decimal, decimal> levels = Of(side);
+        decimal limit = mid * share;
+
+        for (var index = 0; index < levels.Count; index++)
+        {
+            decimal price = levels.GetKeyAtIndex(index);
+
+            if (Math.Abs(price - mid) > limit)
+            {
+                return;
+            }
+
+            visit(price, levels.GetValueAtIndex(index));
+        }
+    }
+
     private SortedList<decimal, decimal> Of(OrderBookSide side)
     {
         return side == OrderBookSide.Bid ? _bids : _asks;

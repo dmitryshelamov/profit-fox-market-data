@@ -24,7 +24,7 @@ public static class OrderBookMapGrid
     /// </summary>
     public static int Row(decimal price)
     {
-        throw new NotImplementedException();
+        return (int)Math.Floor(Math.Log((double)price) / LogBase);
     }
 
     /// <summary>
@@ -32,6 +32,6 @@ public static class OrderBookMapGrid
     /// </summary>
     public static double Bottom(int row)
     {
-        throw new NotImplementedException();
+        return Math.Exp(row * LogBase);
     }
 }

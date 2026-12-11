@@ -19,7 +19,11 @@ public class OrderBookMapColumnTests
     [Test]
     public void A_column_of_an_hour_is_the_mean_of_its_columns_of_five_minutes_weighted_by_their_samples_a_row_missing_from_one_counting_as_nothing()
     {
-        OrderBookMapColumn[] fiveMinutes = [FiveMinutes(Hour, samples: 300, askFrom: 5476, 600_000), FiveMinutes(Hour.AddMinutes(5), samples: 300, askFrom: 5480, 100)];
+        OrderBookMapColumn[] fiveMinutes =
+        [
+            FiveMinutes(Hour, samples: 300, askFrom: 5476, 600_000),
+            FiveMinutes(Hour.AddMinutes(5), samples: 300, askFrom: 5480, 100)
+        ];
 
         OrderBookMapColumn hour = OrderBookMapColumn.Combine(fiveMinutes, MapInterval.OneHour, Hour)!;
 
@@ -65,7 +69,9 @@ public class OrderBookMapColumnTests
         Assert.Multiple(() =>
         {
             Assert.That(combined.Samples, Is.EqualTo(direct.Samples));
-            Assert.That(combined.ValueAt(OrderBookSide.Ask, OrderBookMapGrid.Row(100.1m)), Is.EqualTo(direct.ValueAt(OrderBookSide.Ask, OrderBookMapGrid.Row(100.1m))).Within(1e-6));
+            Assert.That(
+                combined.ValueAt(OrderBookSide.Ask, OrderBookMapGrid.Row(100.1m)),
+                Is.EqualTo(direct.ValueAt(OrderBookSide.Ask, OrderBookMapGrid.Row(100.1m))).Within(1e-6));
         });
     }
 
@@ -74,7 +80,10 @@ public class OrderBookMapColumnTests
     {
         DateTimeOffset midnight = Hour.AddHours(-10);
 
-        OrderBookMapColumn day = OrderBookMapColumn.Combine([FiveMinutes(midnight.AddHours(23).AddMinutes(55), samples: 300, askFrom: 5476, 100)], MapInterval.OneDay, midnight)!;
+        OrderBookMapColumn day = OrderBookMapColumn.Combine(
+            [FiveMinutes(midnight.AddHours(23).AddMinutes(55), samples: 300, askFrom: 5476, 100)],
+            MapInterval.OneDay,
+            midnight)!;
 
         Assert.Multiple(() =>
         {

@@ -62,7 +62,17 @@ public sealed record OrderBookMapColumn
     /// </summary>
     public static OrderBookMapColumn? Combine(IReadOnlyCollection<OrderBookMapColumn> columns, MapInterval interval, DateTimeOffset time)
     {
-        throw new NotImplementedException();
+        int samples = columns.Sum(column => column.Samples);
+
+        if (samples == 0)
+        {
+            return null;
+        }
+
+        (int bidFrom, double[] bids) = Combine(columns, OrderBookSide.Bid, samples);
+        (int askFrom, double[] asks) = Combine(columns, OrderBookSide.Ask, samples);
+
+        return new OrderBookMapColumn(columns.First().InstrumentId, interval, time, samples, bidFrom, bids, askFrom, asks);
     }
 
     /// <summary>
@@ -70,6 +80,47 @@ public sealed record OrderBookMapColumn
     /// </summary>
     public double ValueAt(OrderBookSide side, int row)
     {
-        throw new NotImplementedException();
+        (int from, IReadOnlyList<double> values) = side == OrderBookSide.Bid ? (BidFrom, Bids) : (AskFrom, Asks);
+
+        return row >= from && row < from + values.Count ? values[row - from] : 0;
+    }
+
+    /// <summary>
+    ///     The rows of the values summed by row, from the lowest to the highest one there is, a row without a value as nothing.
+    /// </summary>
+    public static (int From, double[] Values) Rows(IReadOnlyDictionary<int, double> rows)
+    {
+        if (rows.Count == 0)
+        {
+            return (0, []);
+        }
+
+        int from = rows.Keys.Min();
+        var values = new double[rows.Keys.Max() - from + 1];
+
+        foreach ((int row, double value) in rows)
+        {
+            values[row - from] = value;
+        }
+
+        return (from, values);
+    }
+
+    // The rows of a side over the columns, each value weighted by the samples of its column.
+    private static (int From, double[] Values) Combine(IReadOnlyCollection<OrderBookMapColumn> columns, OrderBookSide side, int samples)
+    {
+        var rows = new Dictionary<int, double>();
+
+        foreach (OrderBookMapColumn column in columns)
+        {
+            (int from, IReadOnlyList<double> values) = side == OrderBookSide.Bid ? (column.BidFrom, column.Bids) : (column.AskFrom, column.Asks);
+
+            for (var index = 0; index < values.Count; index++)
+            {
+                rows[from + index] = rows.GetValueOrDefault(from + index) + values[index] * column.Samples / samples;
+            }
+        }
+
+        return Rows(rows);
     }
 }

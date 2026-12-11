@@ -1,4 +1,5 @@
 using ProfitFox.MarketData.Domain.Entities.Base;
+using ProfitFox.MarketData.Domain.Entities.OrderBooks.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.OrderBooks;
 
 namespace ProfitFox.MarketData.Domain.Entities.OrderBooks;
@@ -8,6 +9,11 @@ namespace ProfitFox.MarketData.Domain.Entities.OrderBooks;
 /// </summary>
 public sealed class OrderBookMapAccumulator : AggregateRoot
 {
+    // The value of each row of a side summed over the samples.
+    private readonly Dictionary<int, double> _bids = [];
+
+    private readonly Dictionary<int, double> _asks = [];
+
     public Guid InstrumentId { get; }
 
     /// <summary>
@@ -36,7 +42,9 @@ public sealed class OrderBookMapAccumulator : AggregateRoot
     /// </summary>
     public void Add(OrderBook book, OrderBookSample sample)
     {
-        throw new NotImplementedException();
+        book.VisitNear(OrderBookSide.Bid, sample.Mid, OrderBookMapGrid.Range, (price, size) => Sum(_bids, price, size));
+        book.VisitNear(OrderBookSide.Ask, sample.Mid, OrderBookMapGrid.Range, (price, size) => Sum(_asks, price, size));
+        Samples++;
     }
 
     /// <summary>
@@ -44,6 +52,25 @@ public sealed class OrderBookMapAccumulator : AggregateRoot
     /// </summary>
     public OrderBookMapColumn? ToColumn()
     {
-        throw new NotImplementedException();
+        if (Samples == 0)
+        {
+            return null;
+        }
+
+        (int bidFrom, double[] bids) = OrderBookMapColumn.Rows(Mean(_bids));
+        (int askFrom, double[] asks) = OrderBookMapColumn.Rows(Mean(_asks));
+
+        return new OrderBookMapColumn(InstrumentId, MapInterval.FiveMinutes, Time, Samples, bidFrom, bids, askFrom, asks);
+    }
+
+    private static void Sum(Dictionary<int, double> rows, decimal price, decimal size)
+    {
+        int row = OrderBookMapGrid.Row(price);
+        rows[row] = rows.GetValueOrDefault(row) + (double)(price * size);
+    }
+
+    private Dictionary<int, double> Mean(Dictionary<int, double> rows)
+    {
+        return rows.ToDictionary(row => row.Key, row => row.Value / Samples);
     }
 }
