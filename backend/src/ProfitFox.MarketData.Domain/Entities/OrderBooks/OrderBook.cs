@@ -125,8 +125,87 @@ public sealed class OrderBook : AggregateRoot
         }
 
         _crossedSamples = 0;
+        decimal mid = (bid + ask) / 2;
+        Side bids = Measure(_bids, mid);
+        Side asks = Measure(_asks, mid);
+        var bands = new OrderBookBand[OrderBookSample.BandPercents.Count];
 
-        return new OrderBookSample(time, bid, ask, buySlippage: null, sellSlippage: null, bidReach: null, askReach: null, []);
+        for (var band = 0; band < bands.Length; band++)
+        {
+            bands[band] = new OrderBookBand(OrderBookSample.BandPercents[band], bids.Depths[band], asks.Depths[band]);
+        }
+
+        return new OrderBookSample(
+            time,
+            bid,
+            ask,
+            asks.AveragePrice / mid - 1,
+            1 - bids.AveragePrice / mid,
+            bids.Reach,
+            asks.Reach,
+            bands);
+    }
+
+    // One walk over a side from its best level out: the depths of the bands, which nest, the average price of a market order of the
+    // slippage amount, and the reach when the side is not visible whole.
+    private Side Measure(SortedList<decimal, decimal> side, decimal mid)
+    {
+        int count = side.Count;
+        decimal? reach = count >= Depth ? Math.Abs(side.GetKeyAtIndex(count - 1) - mid) / mid : null;
+        IReadOnlyList<decimal> percents = OrderBookSample.BandPercents;
+        var depths = new decimal?[percents.Count];
+        decimal limit = mid * percents[0] / 100;
+        var band = 0;
+        var sum = 0m;
+        decimal left = OrderBookSample.SlippageAmount;
+        var bought = 0m;
+
+        for (var index = 0; index < count; index++)
+        {
+            decimal price = side.GetKeyAtIndex(index);
+            decimal size = side.GetValueAtIndex(index);
+
+            while (band < depths.Length && Math.Abs(price - mid) > limit)
+            {
+                depths[band] = sum;
+
+                if (++band < depths.Length)
+                {
+                    limit = mid * percents[band] / 100;
+                }
+            }
+
+            if (band == depths.Length && left == 0)
+            {
+                break;
+            }
+
+            decimal worth = price * size;
+            sum += worth;
+
+            if (left > 0)
+            {
+                decimal taken = Math.Min(worth, left);
+                bought += taken / price;
+                left -= taken;
+            }
+        }
+
+        for (; band < depths.Length; band++)
+        {
+            depths[band] = sum;
+        }
+
+        // A band wider than the reach of a side not visible whole would sum only the part it shows.
+        for (band = 0; band < depths.Length; band++)
+        {
+            if (reach is { } edge && percents[band] / 100 > edge)
+            {
+                depths[band] = null;
+            }
+        }
+
+        return new Side(depths, left == 0 ? OrderBookSample.SlippageAmount / bought : null, reach);
     }
 
     private static void Apply(SortedList<decimal, decimal> side, IEnumerable<OrderBookLevel> levels)
@@ -155,4 +234,6 @@ public sealed class OrderBook : AggregateRoot
 
         return levels;
     }
+
+    private readonly record struct Side(decimal?[] Depths, decimal? AveragePrice, decimal? Reach);
 }
