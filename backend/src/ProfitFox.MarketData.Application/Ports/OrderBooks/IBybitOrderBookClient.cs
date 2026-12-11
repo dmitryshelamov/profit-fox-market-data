@@ -8,6 +8,11 @@ namespace ProfitFox.MarketData.Application.Ports.OrderBooks;
 public interface IBybitOrderBookClient
 {
     /// <summary>
+    ///     The levels a side a book is asked for with: the most Bybit gives.
+    /// </summary>
+    const int Depth = 1000;
+
+    /// <summary>
     ///     The book of the spot pair with <paramref name="symbol" />, <see cref="Depth" /> levels a side; a book asked for less than
     ///     five seconds before is given again without asking Bybit.
     /// </summary>
@@ -15,9 +20,4 @@ public interface IBybitOrderBookClient
     /// <exception cref="TransientExchangeException">Bybit did not answer after the retries.</exception>
     /// <exception cref="HttpRequestException">Bybit refused the request.</exception>
     Task<BybitOrderBookSnapshot> GetSpotAsync(string symbol, CancellationToken cancellationToken);
-
-    /// <summary>
-    ///     The levels a side a book is asked for with: the most Bybit gives.
-    /// </summary>
-    const int Depth = 1000;
 }

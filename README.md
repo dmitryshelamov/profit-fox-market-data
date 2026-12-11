@@ -51,7 +51,7 @@ read-only as `/app/config`. When a change takes effect:
 | `BybitApi` (`RequestsPerSecond`, `LimitPauseSeconds`, `BanPauseMinutes`), `TInvestApi:MarketDataRequestsPerMinute` | at once: the next request, the next pause |
 | `HistoryRead` (`MaxConcurrentReads`, `StatementTimeoutSeconds`) | from the next call of `History` |
 | `TradingSchedule` (`IntervalMinutes`, `TInvest:Enabled`, `TInvest:Exchange`, `TInvest:DaysAhead`) | from the next read of the schedule, background or `POST api/trading-schedule/tinvest/sync` |
-| the sections of the loadings and streams (`CandleSync`, `OpenInterestSync`, `FundingPaymentSync`, `LongShortRatioSync`, `BuyVolumeSync`, `InstrumentSync`, `CandleStream`, `LiquidationStream`, `TickerCollection`, `FullHistory`) | from the next round of each |
+| the sections of the loadings and streams (`CandleSync`, `OpenInterestSync`, `FundingPaymentSync`, `LongShortRatioSync`, `BuyVolumeSync`, `InstrumentSync`, `CandleStream`, `LiquidationStream`, `OrderBookStream`, `TickerCollection`, `FullHistory`) | from the next round of each |
 | `Kestrel`, `ConnectionStrings`, `Metrics`, `Serilog` | only after a restart |
 
 ```bash
@@ -277,3 +277,77 @@ curl -s 'http://localhost:5236/api/trading-schedule/tinvest/calendar-check?instr
 Every read logs the venue and the types of the intervals of each day, and the background read how many listed shares are on the venue
 and on others. The background warns of the days ahead T-Invest did not tell yet, of stored main sessions it kept, and of weekdays it
 saved without a main session when too few came to tell holidays from intervals of other types.
+
+## Order book
+
+The service collects the order books of the perpetual contracts of Bybit quoted in USDT that the catalog lists: a subscription to
+`orderbook.{Depth}.{symbol}` of each, 100 topics a connection, and the book of each in memory, from its snapshot and the changes after
+it. A book is collected from its snapshot on, while its connection lives; after a break or when it is found crossed, it waits for a
+new snapshot. Once a second, at a whole second of UTC, every collected book is sampled, and the samples give:
+
+- the minutes of the book, `order_book_minutes`: the number of samples, and the mean spread, slippage of a market buy and sell of
+  1000 USDT, reach of a side the book does not show whole, and depth of each side 0.25, 0.5, 1, 2 and 5 % from the mid; kept for good,
+  as the candles;
+- the walls, `order_book_walls`: a level worth at least `WallShare` of the median value of the visible book over the hour, on every
+  sample for `WallMinSeconds`, with what was placed, remains, was filled by trades against it and cancelled; the ones that stood
+  `WallKeepSeconds` are stored, for 90 days, and the open ones go on after a restart;
+- the map, columns of the mean value of the levels in rows of 0.1 % of the price within 10 % of the mid: `order_book_map_5m` of five
+  minutes, kept 10 days, `order_book_map_mid` of 15 minutes, an hour and four hours, kept 90 days, and `order_book_map_1d` of a day,
+  kept 730 days. The longer columns are built from the ones of five minutes when their period ends.
+
+The book of a spot pair is not collected: it is a snapshot of 1000 levels a side asked of Bybit when it is read, which serves five
+seconds.
+
+### Reads
+
+```bash
+curl -s 'http://localhost:5236/api/instruments/<id>/order-book'
+curl -s 'http://localhost:5236/api/instruments/<id>/order-book/minutes?from=2026-12-11T10:00:00Z&to=2026-12-11T11:00:00Z'
+curl -s 'http://localhost:5236/api/instruments/<id>/order-book/minutes?from=2026-12-11T00:00:00Z&to=2026-12-12T00:00:00Z&interval=1h'
+curl -s 'http://localhost:5236/api/instruments/<id>/order-book/walls?from=2026-12-11T00:00:00Z&to=2026-12-12T00:00:00Z&minTurnover=1000000'
+curl -s 'http://localhost:5236/api/instruments/<id>/order-book/map?interval=5m&from=2026-12-11T10:00:00Z&to=2026-12-11T11:00:00Z'
+```
+
+- `order-book` is the book now: for a contract, its last sample with the threshold of a wall and the walls that stand, from memory;
+  for a spot pair, the snapshot of Bybit (`502` when Bybit did not give it). A book that is not collected, and any other instrument,
+  answer with `time` and the values `null`.
+- `minutes` gives the minutes of `[from, to)`, at most 1000 an answer and `continueFrom` for the rest; with `interval` (5m, 15m, 1h,
+  4h, 1d) each row is an interval, its values the means of its minutes weighted by their samples.
+- `walls` gives the walls that stood in `[from, to)` from the latest start back, at most 1000 an answer; `next` goes in `cursor` for
+  the rest. `minTurnover` (placed size times price) and `minSeconds` leave out the small and the short ones.
+- `map` gives the columns of `interval`, which must be given, in `[from, to)`, at most 200 an answer and `continueFrom` for the rest;
+  a column has `bids` and `asks` in whole USDT from the rows `bidFrom` and `askFrom` up, and row `n` starts at 1.001 to the power of
+  `n` (`step` 0.001).
+
+The exact shapes are in `/openapi/v1.json` of the Development environment.
+
+### Settings
+
+The section `OrderBookStream`:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `Bybit:Enabled` | `false` | whether the books are collected |
+| `Depth` | `1000` | levels a side, `200` or `1000`; a change subscribes to every contract anew |
+| `RefreshSeconds` | `60` | how often the catalog and the settings are read again |
+| `SaveSeconds` | `5` | how often the minutes, walls and columns are saved |
+| `WallShare` | `0.01` | the share of the median value of the visible book a wall is worth |
+| `WallMinSeconds` | `60` | how long a level stays worth it to become a wall |
+| `WallKeepSeconds` | `300` | how long a wall stands to be stored |
+| `MaxWallsPerSide` | `50` | the open walls a side holds at most; a level past them is logged |
+
+The rules of the walls apply to the contracts subscribed to after a change; restart the service, or turn the collection off and on,
+for all of them. The image has the collection off. To turn it on on soyo-02, and to turn it off again, which is the rollback:
+
+```bash
+ssh 192.168.8.213 'nano ~/profit-fox-market-data/config/market-data.json'
+```
+
+```json
+{ "OrderBookStream": { "Bybit": { "Enabled": true } } }
+```
+
+It takes effect at the next read of the catalog, within `RefreshSeconds`. Turned off, the subscriptions end and the tables stay.
+
+The meter `ProfitFox.OrderBook` pushes `profitfox.bybit.orderbook.messages`, `profitfox.bybit.orderbook.resyncs`,
+`profitfox.bybit.orderbook.lag` (seconds from Bybit to the service) and `profitfox.bybit.orderbook.books` (the books collected now).
