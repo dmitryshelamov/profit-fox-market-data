@@ -79,6 +79,22 @@ public class OrderBookTests
     }
 
     [Test]
+    public void A_book_whose_best_bid_is_its_best_ask_on_two_samples_in_a_row_is_crossed()
+    {
+        OrderBook book = Collected(Levels((100.0m, 1m)), Levels((100.1m, 4m)));
+        book.Update(Levels((100.1m, 3m)), []);
+
+        book.Sample(Second);
+        book.Sample(Second.AddSeconds(1));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(book.IsCollected, Is.False);
+            Assert.That(book.IsCrossed, Is.True);
+        });
+    }
+
+    [Test]
     public void A_book_with_no_sell_order_gives_no_sample()
     {
         OrderBook book = Collected(Levels((99.9m, 10m)), []);

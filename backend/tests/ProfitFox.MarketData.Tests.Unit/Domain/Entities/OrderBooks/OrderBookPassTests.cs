@@ -100,6 +100,37 @@ public class OrderBookPassTests
     }
 
     [Test]
+    public void A_pass_an_hour_into_the_collection_ends_within_its_second_while_the_thresholds_are_computed_again()
+    {
+        var rules = new WallRules(share: 0.01m, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(300), maxPerSide: 50);
+        OrderBook[] books = [.. Enumerable.Range(start: 0, Contracts).Select(Book)];
+        OrderBookWalls[] walls = [.. books.Select(_ => OrderBookWalls.Create(Guid.NewGuid(), rules))];
+        OrderBookMapAccumulator[] maps = [.. books.Select(_ => OrderBookMapAccumulator.Start(Guid.NewGuid(), Second))];
+
+        // An hour of samples a second, of a small book, so the hour fills fast.
+        var small = OrderBook.Create(Depth);
+        small.Snapshot([new OrderBookLevel(price: 99m, size: 1000m)], [new OrderBookLevel(price: 101m, size: 1000m)]);
+
+        for (var second = 0; second < 3600; second++)
+        {
+            OrderBookSample sample = small.Sample(Second.AddSeconds(second))!;
+
+            foreach (OrderBookWalls contract in walls)
+            {
+                contract.Observe(small, sample);
+            }
+        }
+
+        // The next minute of full books: every threshold is computed again within it.
+        TimeSpan slowest = Enumerable.Range(start: 0, count: 60)
+            .Select(pass => PassWithWallsAndMap(books, walls, maps, Second.AddHours(1).AddSeconds(pass)))
+            .Max();
+
+        TestContext.Out.WriteLine($"The slowest pass of the minute after an hour of samples a second took {slowest.TotalMilliseconds:F1} ms.");
+        Assert.That(slowest, Is.LessThan(PassPeriod));
+    }
+
+    [Test]
     public void A_pass_over_the_books_of_the_whole_market_takes_less_than_200_milliseconds()
     {
         OrderBook[] books = [.. Enumerable.Range(start: 0, Contracts).Select(Book)];

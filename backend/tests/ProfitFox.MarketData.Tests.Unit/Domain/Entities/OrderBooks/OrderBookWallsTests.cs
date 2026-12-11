@@ -175,6 +175,33 @@ public class OrderBookWallsTests
     }
 
     [Test]
+    public void A_trade_and_a_level_gone_give_the_same_wall_in_either_order()
+    {
+        WallAt240();
+        DateTimeOffset traded = _time.AddMilliseconds(-300);
+        _walls.Trade(price: 240.00m, size: 3300m, takerIsBuyer: true, traded);
+        Level(OrderBookSide.Ask, price: 240.00m, size: 0m);
+        Sample();
+        Wall tradeFirst = Ended();
+
+        SetUp();
+        WallAt240();
+        traded = _time.AddMilliseconds(-300);
+        Level(OrderBookSide.Ask, price: 240.00m, size: 0m);
+        Sample();
+        _walls.Trade(price: 240.00m, size: 3300m, takerIsBuyer: true, traded);
+        Wall levelFirst = Ended();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(levelFirst, Is.EqualTo(tradeFirst));
+            Assert.That(levelFirst.End, Is.EqualTo(WallEnd.Filled));
+            Assert.That(levelFirst.Filled, Is.EqualTo(3300m));
+            Assert.That(levelFirst.Cancelled, Is.EqualTo(33m));
+        });
+    }
+
+    [Test]
     public void A_trade_and_a_change_of_the_level_give_the_same_wall_in_either_order()
     {
         WallAt240();
@@ -199,6 +226,23 @@ public class OrderBookWallsTests
     }
 
     [Test]
+    public void A_trade_after_the_end_of_a_wall_does_not_count_for_it()
+    {
+        WallAt240();
+        Level(OrderBookSide.Ask, price: 240.00m, size: 0m);
+        Sample();
+
+        _walls.Trade(price: 240.00m, size: 3300m, takerIsBuyer: true, _time);
+
+        Wall wall = Ended();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Cancelled));
+            Assert.That(wall.Fills, Is.Zero);
+        });
+    }
+
+    [Test]
     public void A_trade_of_the_other_side_at_the_price_of_a_wall_does_not_count()
     {
         WallAt240();
@@ -210,6 +254,28 @@ public class OrderBookWallsTests
         {
             Assert.That(wall.Traded, Is.Zero);
             Assert.That(wall.Fills, Is.Zero);
+        });
+    }
+
+    [Test]
+    public void A_wall_of_buy_orders_beyond_the_edge_of_their_side_ends_out_of_view()
+    {
+        // 99 buy orders down to 230.00 and a wall of 228.00, the 100th: then a buy order of 239.95 pushes 228.00 out of view.
+        Calm();
+        Level(OrderBookSide.Bid, price: 239.90m, size: 0m);
+        Sample(count: 60);
+        Level(OrderBookSide.Bid, price: 228.00m, size: 2500m);
+        Sample(count: 61);
+
+        _book.Update([new OrderBookLevel(price: 239.95m, size: 1000m), new OrderBookLevel(price: 228.00m, size: 0m)], []);
+        Sample();
+
+        Wall wall = Ended();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.Side, Is.EqualTo(OrderBookSide.Bid));
+            Assert.That(wall.End, Is.EqualTo(WallEnd.OutOfView));
+            Assert.That(wall.Remaining, Is.EqualTo(2500m));
         });
     }
 
@@ -306,6 +372,40 @@ public class OrderBookWallsTests
             Assert.That(_walls.Threshold, Is.Null);
             Assert.That(_walls.Open, Is.Empty);
         });
+    }
+
+    [Test]
+    public void The_threshold_is_gone_once_the_last_hour_holds_fewer_than_sixty_samples()
+    {
+        Calm();
+        Sample(count: 60);
+        decimal? threshold = _walls.Threshold;
+        _time = _time.AddHours(2);
+
+        Sample();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(threshold, Is.Not.Null);
+            Assert.That(_walls.Threshold, Is.Null);
+        });
+    }
+
+    [Test]
+    public void The_threshold_is_the_median_of_the_samples_of_the_last_hour_only()
+    {
+        // A book worth 80 000 000 for a minute, then one worth 40 000 000 every ten seconds for more than an hour.
+        _book.Snapshot([new OrderBookLevel(price: 200.00m, size: 200_000m)], [new OrderBookLevel(price: 250.00m, size: 160_000m)]);
+        Sample(count: 60);
+        _book.Snapshot([new OrderBookLevel(price: 200.00m, size: 100_000m)], [new OrderBookLevel(price: 250.00m, size: 80_000m)]);
+
+        for (var sample = 0; sample < 370; sample++)
+        {
+            Sample();
+            _time = _time.AddSeconds(9);
+        }
+
+        Assert.That(_walls.Threshold, Is.EqualTo(400_000m));
     }
 
     [Test]
