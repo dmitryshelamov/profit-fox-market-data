@@ -957,6 +957,35 @@ public class OrderBookStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_contract_whose_pass_fails_leaves_the_other_contracts_sampled()
+    {
+        BybitHas(Btc, Eth);
+        await StartAsync();
+        DateTimeOffset? failedIn = null;
+        _service!.Sampled += (_, sample) =>
+        {
+            // The first contract of each pass fails.
+            if (failedIn != sample.Time)
+            {
+                failedIn = sample.Time;
+
+                throw new InvalidOperationException("A listener failed.");
+            }
+        };
+        Subscription subscription = await _stream.NextAsync();
+        Snapshot(subscription, "BTCUSDT");
+        Snapshot(subscription, "ETHUSDT");
+
+        await PassSecondsAsync(count: 3);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(SampledAt(Btc), Is.EqualTo(Seconds(Minute, count: 3)));
+            Assert.That(SampledAt(Eth), Is.EqualTo(Seconds(Minute, count: 3)));
+        });
+    }
+
+    [Test]
     public async Task A_pass_that_fails_is_logged_and_the_passes_after_it_go_on()
     {
         BybitHas(Btc);
@@ -1175,6 +1204,29 @@ public class OrderBookStreamBackgroundServiceTests
         {
             Assert.That(wall.Fills, Is.EqualTo(1));
             Assert.That(wall.Traded, Is.EqualTo(5m));
+        });
+    }
+
+    [Test]
+    public async Task A_wall_of_a_contract_that_left_the_catalog_while_it_was_not_subscribed_to_ends_lost_when_it_was_left()
+    {
+        await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        TakeSavedWalls();
+
+        // Off at the read of the catalog of 09:06:59; delisted when it is on again, at the one of 09:07:59.
+        Change("OrderBookStream:Bybit:Enabled", "False");
+        await PassUntilAsync(Minute.AddMinutes(7));
+        BybitHas(Delist(InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear(), id: Btc.Id)));
+        Change("OrderBookStream:Bybit:Enabled", "True");
+        await PassUntilAsync(Minute.AddMinutes(8).AddSeconds(4));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.StartedAt, Is.EqualTo(Minute.AddMinutes(1)));
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Lost));
+            Assert.That(wall.EndedAt, Is.EqualTo(Minute.AddMinutes(6).AddSeconds(59)));
         });
     }
 

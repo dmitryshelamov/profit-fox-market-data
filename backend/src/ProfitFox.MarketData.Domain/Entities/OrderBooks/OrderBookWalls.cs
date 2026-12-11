@@ -126,6 +126,15 @@ public sealed class OrderBookWalls : AggregateRoot
     }
 
     /// <summary>
+    ///     The book is collected no more for good, as its contract left the catalog: every wall that stands ends as lost at
+    ///     <paramref name="time" />, and the levels on their way to become walls are forgotten.
+    /// </summary>
+    public void Lose(DateTimeOffset time)
+    {
+        throw new NotImplementedException();
+    }
+
+    /// <summary>
     ///     Takes a sample of the collected book: the threshold, the walls that went on, ended or started, and the levels on their way to
     ///     become walls. Gives the levels that stood long enough but found their side full, at <see cref="WallRules.MaxPerSide" /> walls.
     /// </summary>

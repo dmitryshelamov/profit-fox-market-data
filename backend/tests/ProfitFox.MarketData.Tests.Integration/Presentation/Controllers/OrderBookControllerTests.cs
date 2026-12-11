@@ -508,6 +508,16 @@ public class OrderBookControllerTests
     }
 
     [Test]
+    public async Task Walls_of_a_window_from_the_first_day_of_the_calendar_come_as_any_others()
+    {
+        await SaveWallsAsync(WallGenerator.Generate(Linear.Id, Hour));
+
+        JsonElement read = await _client.GetFromJsonAsync<JsonElement>(WallsUrl(Linear.Id, DateTimeOffset.MinValue, Hour.AddHours(1)), Json);
+
+        Assert.That(read.GetProperty("walls").GetArrayLength(), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task Walls_of_a_window_of_1500_come_in_two_answers_with_no_gap_and_no_repeat()
     {
         await SaveWallsAsync([.. Enumerable.Range(start: 0, count: 1500).Select(wall => WallGenerator.Generate(Linear.Id, Hour.AddSeconds(wall)))]);

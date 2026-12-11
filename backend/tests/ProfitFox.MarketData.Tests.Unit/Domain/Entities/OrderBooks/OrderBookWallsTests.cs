@@ -249,6 +249,27 @@ public class OrderBookWallsTests
     }
 
     [Test]
+    public void A_second_wall_at_the_same_price_that_ends_while_the_first_waits_for_late_trades_leaves_both_to_save()
+    {
+        _walls = OrderBookWalls.Create(InstrumentId, new WallRules(share: 0.01m, TimeSpan.FromSeconds(1), TimeSpan.Zero, maxPerSide: 50));
+        Calm();
+        Sample(count: 60);
+
+        for (var wall = 0; wall < 2; wall++)
+        {
+            Level(OrderBookSide.Ask, price: 240.00m, size: 3333m);
+            Sample(count: 2);
+            Level(OrderBookSide.Ask, price: 240.00m, size: 0m);
+            Sample();
+        }
+
+        IReadOnlyList<Wall> ended = _walls.TakeToSave(_time.AddHours(1));
+        Assert.That(
+            ended.Where(wall => wall.Price == 240.00m).Select(wall => wall.StartedAt),
+            Is.EqualTo(new[] { Start.AddSeconds(60), Start.AddSeconds(63) }));
+    }
+
+    [Test]
     public void A_trade_after_the_end_of_a_wall_does_not_count_for_it()
     {
         WallAt240();
@@ -262,6 +283,23 @@ public class OrderBookWallsTests
         {
             Assert.That(wall.End, Is.EqualTo(WallEnd.Cancelled));
             Assert.That(wall.Fills, Is.Zero);
+        });
+    }
+
+    [Test]
+    public void A_wall_of_a_book_collected_no_more_ends_lost_at_the_time_it_was_left()
+    {
+        WallAt240();
+        DateTimeOffset left = _time.AddMinutes(3);
+
+        _walls.Lose(left);
+
+        Wall wall = Ended();
+        Assert.Multiple(() =>
+        {
+            Assert.That(_walls.Open, Is.Empty);
+            Assert.That(wall.End, Is.EqualTo(WallEnd.Lost));
+            Assert.That(wall.EndedAt, Is.EqualTo(left));
         });
     }
 
@@ -453,6 +491,19 @@ public class OrderBookWallsTests
             Assert.That(_walls.Threshold, Is.Null);
             Assert.That(_walls.Open, Is.Empty);
         });
+    }
+
+    [Test]
+    public void The_threshold_is_there_after_the_first_hour_as_long_as_the_hour_holds_sixty_samples()
+    {
+        // A sample every second for an hour, then none until the hour holds the last 59 of them and the next one.
+        Calm();
+        Sample(count: 3600);
+        _time = _time.AddSeconds(3540);
+
+        Sample();
+
+        Assert.That(_walls.Threshold, Is.Not.Null);
     }
 
     [Test]
