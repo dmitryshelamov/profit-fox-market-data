@@ -35,6 +35,23 @@ public class TradePriceRetentionTests
         return [.. await connection.QueryAsync<string>($"SELECT to_char({time}, 'YYYY-MM-DD') FROM {table} ORDER BY {time}")];
     }
 
+    [TestCase("Pacific/Kiritimati")]
+    [TestCase("Etc/GMT+12")]
+    public async Task The_days_of_the_archive_are_cut_at_90_days_of_UTC_whatever_the_time_zone_of_the_session(string zone)
+    {
+        var cut = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-90));
+        await using var connection = new NpgsqlConnection(IntegrationEnvironment.ConnectionString);
+        await connection.OpenAsync();
+        await connection.ExecuteAsync(
+            "INSERT INTO trade_price_archive_days VALUES (@Id, @Kept::date, 'Rebuilt', now()), (@Id, @Old::date, 'Rebuilt', now())",
+            new { Sol.Id, Kept = cut.ToString("yyyy-MM-dd"), Old = cut.AddDays(-1).ToString("yyyy-MM-dd") });
+
+        await connection.ExecuteAsync($"SET TIME ZONE '{zone}'");
+        await connection.ExecuteAsync("CALL trim_trade_price_archive_days(0, '{}')");
+
+        Assert.That(await StoredDaysAsync(connection, "trade_price_archive_days", "day"), Is.EqualTo(new[] { cut.ToString("yyyy-MM-dd") }));
+    }
+
     [TestCase("trade_price_minutes", "minute")]
     [TestCase("trade_price_hours", "hour")]
     [TestCase("trade_price_days", "day")]

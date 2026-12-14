@@ -335,6 +335,22 @@ public class RebuildTradePriceDayCommandHandlerTests
     }
 
     [Test]
+    public async Task A_fill_of_an_order_that_comes_far_out_of_the_order_of_the_file_leaves_the_order_as_large_as_it_was()
+    {
+        DateTimeOffset time = Midnight.AddHours(10).AddMilliseconds(312);
+        _files[("SOLUSDT", Yesterday)] =
+        [
+            Bought(time, price: 50m, size: 400m),
+            Bought(time.AddSeconds(20), price: 50m, size: 1m),
+            Bought(time, price: 50m, size: 250m)
+        ];
+
+        await RebuildAsync(Sol, Yesterday, RequestedAt);
+
+        Assert.That(await QueryAsync("SELECT turnover::text FROM large_trades"), Is.EqualTo(new[] { "20000" }));
+    }
+
+    [Test]
     public async Task The_trades_of_one_side_at_one_millisecond_of_the_archive_make_one_large_order()
     {
         // 1765620067.312 of the file: 13.12.2025 10:01:07.312.

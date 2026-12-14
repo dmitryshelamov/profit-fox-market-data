@@ -166,6 +166,24 @@ public class BybitTradeArchiveClientTests
     }
 
     [Test]
+    public async Task A_file_read_trade_by_trade_that_stops_coming_for_a_minute_is_a_transient_failure()
+    {
+        byte[] file = BybitTradeArchiveFiles.Linear("BTCUSDT", (Minute, "Buy", 100m, 1m));
+        _bybit.RespondStalling(file[..(file.Length / 2)]);
+        var archive = new BybitTradeArchiveClient(_http, new ExchangeRetryExecutor(_time), bandwidth: null, _time);
+
+        Task<long?> reading = archive.ReadTradesAsync(Linear, Day, _ => { }, CancellationToken.None);
+        TimeSpan wait = await _time.NextWaitAsync();
+        _time.Advance(wait);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(wait, Is.EqualTo(TimeSpan.FromMinutes(1)));
+            Assert.ThrowsAsync<TransientExchangeException>(() => reading.WaitAsync(TimeSpan.FromSeconds(5)));
+        });
+    }
+
+    [Test]
     public async Task The_trades_of_a_linear_day_are_summed_by_their_minute()
     {
         _bybit.RespondBytes(

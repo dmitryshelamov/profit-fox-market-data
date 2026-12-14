@@ -80,6 +80,8 @@ public class TradesControllerTests
     [TestCase("footprint?step=0.05")]
     [TestCase("footprint?interval=1h&step=0")]
     [TestCase("footprint?interval=1h&limit=301")]
+    [TestCase("footprint?interval=1h&step=0.0000000000000000000000000001")]
+    [TestCase("profile?from=2026-12-13T00:00:00Z&to=2026-12-14T00:00:00Z&step=0.0000000000000000000000000001")]
     [TestCase("profile?from=2026-08-15T00:00:00Z&to=2026-12-13T00:00:00Z&step=0.25")]
     [TestCase("profile?from=2026-12-13T00:00:00Z&to=2026-12-13T00:00:00Z&step=0.25")]
     [TestCase("large?minTurnover=5000")]

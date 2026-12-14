@@ -17,8 +17,11 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 ///     summed by minute or told trade by trade; nothing of it is kept on disk. A file told trade by trade is read through the bandwidth of
 ///     the archive, when the app has one.
 /// </summary>
-internal sealed class BybitTradeArchiveClient(HttpClient http, ExchangeRetryExecutor retry, BybitArchiveBandwidth? bandwidth = null)
-    : IBybitTradeArchiveClient
+internal sealed class BybitTradeArchiveClient(
+    HttpClient http,
+    ExchangeRetryExecutor retry,
+    BybitArchiveBandwidth? bandwidth = null,
+    TimeProvider? time = null) : IBybitTradeArchiveClient
 {
     // A time of the archive below this is in seconds (linear), above it in milliseconds (spot).
     private const decimal FirstMillisecondTime = 100_000_000_000m;

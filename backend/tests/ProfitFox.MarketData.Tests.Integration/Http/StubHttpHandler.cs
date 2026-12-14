@@ -37,6 +37,17 @@ internal sealed class StubHttpHandler : HttpMessageHandler
     }
 
     /// <summary>
+    ///     The next request gets an answer whose body gives <paramref name="start" /> and then no byte more: a read of it ends only when its
+    ///     caller gives it up, as a connection that hangs in the middle of a file.
+    /// </summary>
+    public StubHttpHandler RespondStalling(byte[] start)
+    {
+        _answers.Enqueue((HttpStatusCode.OK, () => new StreamContent(new StallingStream(start)), null));
+
+        return this;
+    }
+
+    /// <summary>
     ///     The next request gets no answer at all: it ends only when its caller gives it up.
     /// </summary>
     public StubHttpHandler NeverRespond()
@@ -78,5 +89,70 @@ internal sealed class StubHttpHandler : HttpMessageHandler
         }
 
         return new HttpResponseMessage(status) { Content = body?.Invoke() };
+    }
+
+    // A body that gives its start and then waits for a byte that never comes.
+    private sealed class StallingStream(byte[] start) : Stream
+    {
+        private int _given;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_given < start.Length)
+            {
+                int count = Math.Min(buffer.Length, start.Length - _given);
+                start.AsMemory(_given, count).CopyTo(buffer);
+                _given += count;
+
+                return count;
+            }
+
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            throw new NotSupportedException();
+        }
+
+        public override void SetLength(long value)
+        {
+            throw new NotSupportedException();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            throw new NotSupportedException();
+        }
     }
 }

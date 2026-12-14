@@ -86,7 +86,7 @@ public class TradePriceArchiveBackgroundServiceTests
 
     // The settings as the app binds them; the sender is the last ISender registered, so it wins over the one of MediatR. Returns once
     // the service waits after its rounds.
-    private async Task StartAsync(bool bybit = true)
+    private async Task StartAsync(bool bybit = true, int parallelism = 1, bool waitsIdle = true)
     {
         _configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(
@@ -94,7 +94,7 @@ public class TradePriceArchiveBackgroundServiceTests
                 {
                     ["TradePriceArchive:Bybit:Enabled"] = bybit.ToString(),
                     ["TradePriceArchive:MegabitsPerSecond"] = "20",
-                    ["TradePriceArchive:Parallelism"] = "1",
+                    ["TradePriceArchive:Parallelism"] = parallelism.ToString(),
                     ["TradePriceStream:LargeTradeMinTurnover"] = "25000"
                 })
             .Build();
@@ -102,7 +102,11 @@ public class TradePriceArchiveBackgroundServiceTests
         _service = ActivatorUtilities.CreateInstance<TradePriceArchiveBackgroundService>(_services);
 
         await _service.StartAsync(CancellationToken.None);
-        Assert.That(await _time.NextWaitAsync(), Is.EqualTo(Idle));
+
+        if (waitsIdle)
+        {
+            Assert.That(await _time.NextWaitAsync(), Is.EqualTo(Idle));
+        }
     }
 
     // Every command for the instruments gives what the function says for the instrument and the commands it was sent before.
@@ -121,6 +125,15 @@ public class TradePriceArchiveBackgroundServiceTests
                     return result(command.InstrumentId, _sent.Count(sent => sent.InstrumentId == command.InstrumentId) - 1);
                 }
             });
+    }
+
+    private static void InterlockedMax(ref int most, int value)
+    {
+        int seen;
+
+        while ((seen = Volatile.Read(ref most)) < value && Interlocked.CompareExchange(ref most, value, seen) != seen)
+        {
+        }
     }
 
     private ServiceProvider Services(IConfiguration configuration)
@@ -165,11 +178,71 @@ public class TradePriceArchiveBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_change_of_the_speed_holds_the_files_read_from_then_on_while_the_round_goes()
+    {
+        var reading = new TaskCompletionSource<RebuildTradePriceDayResult>();
+        var started = new TaskCompletionSource();
+        _sender.Send(Arg.Any<RebuildTradePriceDayCommand>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                started.TrySetResult();
+
+                return reading.Task;
+            });
+
+        try
+        {
+            await StartAsync(waitsIdle: false);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            _configuration["TradePriceArchive:MegabitsPerSecond"] = "5";
+            _configuration.Reload();
+
+            Assert.That(_services!.GetRequiredService<BybitArchiveBandwidth>().MegabitsPerSecond, Is.EqualTo(5));
+        }
+        finally
+        {
+            reading.SetResult(RebuildTradePriceDayResult.NothingLeft);
+        }
+    }
+
+    [Test]
     public async Task An_archive_that_is_off_reads_nothing()
     {
         await StartAsync(bybit: false);
 
         Assert.That(_sent, Is.Empty);
+    }
+
+    [Test]
+    public async Task No_more_files_than_the_parallelism_are_read_at_a_time()
+    {
+        var reading = new TaskCompletionSource<RebuildTradePriceDayResult>();
+        var now = 0;
+        var most = 0;
+        _sender.Send(new GetInstrumentsQuery(Exchange.Bybit), Arg.Any<CancellationToken>())
+            .Returns([.. new[] { SolLinear, SolSpot, BtcLinear, BtcSpot }.Select(instrument => instrument.ToInternal())]);
+        _sender.Send(Arg.Any<RebuildTradePriceDayCommand>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                int reads = Interlocked.Increment(ref now);
+                InterlockedMax(ref most, reads);
+                await reading.Task;
+                Interlocked.Decrement(ref now);
+
+                return RebuildTradePriceDayResult.NothingLeft;
+            });
+
+        await StartAsync(parallelism: 2, waitsIdle: false);
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+        int whileReading = Volatile.Read(ref now);
+        reading.SetResult(RebuildTradePriceDayResult.NothingLeft);
+        await _time.NextWaitAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(whileReading, Is.EqualTo(2));
+            Assert.That(most, Is.EqualTo(2));
+        });
     }
 
     [Test]

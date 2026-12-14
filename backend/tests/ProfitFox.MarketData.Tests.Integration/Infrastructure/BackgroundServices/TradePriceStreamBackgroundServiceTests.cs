@@ -1,9 +1,14 @@
+using Bybit.Net;
+using Bybit.Net.Clients;
+using Bybit.Net.Objects.Options;
+
 using MediatR;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 using NSubstitute;
@@ -19,10 +24,13 @@ using ProfitFox.MarketData.Application.Queries.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.Entities.TradePrices.Enums;
+using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 using ProfitFox.MarketData.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Domain.ValueObjects.TradePrices;
 using ProfitFox.MarketData.Infrastructure;
 using ProfitFox.MarketData.Infrastructure.BackgroundServices;
+using ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
+using ProfitFox.MarketData.Tests.Integration.Sockets;
 using ProfitFox.MarketData.Tests.Integration.Time;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
@@ -218,6 +226,36 @@ public class TradePriceStreamBackgroundServiceTests
         await PassUntilAsync(Minute.AddMinutes(2).AddSeconds(5));
 
         Assert.That(CoveredMinutes.Merge(_covered), Is.EqualTo(new[] { new CoveredMinutes(SolLinear.Id, Minute.AddMinutes(1), Minute.AddMinutes(2)) }));
+    }
+
+    [Test]
+    public async Task A_collection_that_is_off_leaves_the_buy_volume_of_the_candles_as_it_was()
+    {
+        await StartAsync(bybit: false);
+        await using FakeBybitSocketServer server = await FakeBybitSocketServer.StartAsync();
+        using var socket = new BybitSocketClient(
+            Options.Create(
+                new BybitSocketOptions
+                {
+                    Environment = BybitEnvironment.CreateCustom("fake", BybitEnvironment.Live.RestBaseAddress, server.Address),
+                    SocketIndividualSubscriptionCombineTarget = 100
+                }),
+            NullLoggerFactory.Instance);
+        var candles = new BybitCandleStreamClient(socket, _time, NullLogger<BybitCandleStreamClient>.Instance, Listener);
+        var closed = new TaskCompletionSource<Candle>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await candles.SubscribeAsync(BybitCategory.Linear, ["SOLUSDT"], (_, candle) => closed.TrySetResult(candle), (_, _) => { }, CancellationToken.None);
+
+        await server.PushAsync(
+            "/v5/public/linear",
+            "publicTrade.SOLUSDT",
+            FakeBybitSocketServer.Trade("SOLUSDT", Minute, "Buy", quantity: 2m, price: 58m),
+            FakeBybitSocketServer.Trade("SOLUSDT", Minute.AddSeconds(1), "Sell", quantity: 1m, price: 58m));
+        await server.PushAsync(
+            "/v5/public/linear",
+            "kline.1.SOLUSDT",
+            FakeBybitSocketServer.Kline(Minute, open: 58m, high: 58m, low: 58m, close: 58m, volume: 3m, turnover: 174m));
+
+        Assert.That((await closed.Task.WaitAsync(TimeSpan.FromSeconds(5))).BuyVolume, Is.EqualTo(2m));
     }
 
     [Test]
