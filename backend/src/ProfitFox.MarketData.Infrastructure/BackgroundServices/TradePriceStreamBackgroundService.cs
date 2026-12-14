@@ -3,11 +3,13 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments;
 using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.Entities.TradePrices;
+using ProfitFox.MarketData.Domain.Entities.TradePrices.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 using ProfitFox.MarketData.Domain.ValueObjects.TradePrices;
 
@@ -19,7 +21,8 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     the collection subscribes to nothing of its own. Each trade of a listed instrument is summed into its minute by its price
 ///     (<see cref="TradePriceMinutes" />). The service wakes at every whole second of UTC; once <see cref="TradePriceStreamSettings.LateSeconds" />
 ///     have passed after the end of a minute, the minute is closed and saved with the minutes of every other instrument in one batch, the
-///     settings are read again and the catalog with them for the instruments listed since. A batch that fails is saved again with the
+///     settings are read again and the catalog with them for the instruments listed since. Once the minutes of an hour that ended are
+///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour. A batch that fails is saved again with the
 ///     next one, a minute at most <see cref="TradePriceStreamSettings.KeepMinutes" /> after its end; then it is dropped and logged, and
 ///     its day is left to the archive. A stop of the app loses the minutes not saved yet.
 /// </summary>
@@ -34,11 +37,16 @@ internal sealed class TradePriceStreamBackgroundService(
 
     private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
 
+    private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
+
     // The minutes that go on; the trades come on the threads of the stream, the closing on the thread of the service.
     private readonly Lock _lock = new Lock();
 
     // The closed minutes not stored yet, by instrument and minute, which only the thread of the service reads.
     private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Minute), TradePriceMinute> _unsaved = [];
+
+    // The hours and days that ended and are not built yet, in the order they ended, which only the thread of the service reads.
+    private readonly List<BuildTradePricePeriodCommand> _unbuilt = [];
 
     // The collected instruments by category and symbol, replaced whole at each read of the catalog; none while the collection is off.
     private volatile IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> _instruments =
@@ -95,7 +103,12 @@ internal sealed class TradePriceStreamBackgroundService(
                 if (MinuteRange.StartOfMinute(second - _late) > _closedBefore)
                 {
                     stream = settings.CurrentOrLastValid(stream, logger);
-                    await SaveMinutesAsync(second, stream, stoppingToken);
+
+                    if (await SaveMinutesAsync(second, stream, stoppingToken))
+                    {
+                        await BuildAsync(stoppingToken);
+                    }
+
                     await ReadCatalogAsync(stream, stoppingToken);
                 }
             }
@@ -138,8 +151,9 @@ internal sealed class TradePriceStreamBackgroundService(
     }
 
     // The minutes closed at this second join the ones a save failed for, which are dropped once they are KeepMinutes past their end, and
-    // all of them are saved in one batch, in a scope of its own. A save that fails is logged and sent again at the next minute.
-    private async Task SaveMinutesAsync(DateTimeOffset second, TradePriceStreamSettings stream, CancellationToken stoppingToken)
+    // all of them are saved in one batch, in a scope of its own. A save that fails is logged and sent again at the next minute. The hours
+    // and days that ended with the minutes closed wait to be built. True once no minute waits to be saved.
+    private async Task<bool> SaveMinutesAsync(DateTimeOffset second, TradePriceStreamSettings stream, CancellationToken stoppingToken)
     {
         lock (_lock)
         {
@@ -149,12 +163,14 @@ internal sealed class TradePriceStreamBackgroundService(
             }
         }
 
-        _closedBefore = MinuteRange.StartOfMinute(second - _late);
+        DateTimeOffset closedBefore = MinuteRange.StartOfMinute(second - _late);
+        Ended(_closedBefore, closedBefore);
+        _closedBefore = closedBefore;
         DropExpired(second, TimeSpan.FromMinutes(stream.KeepMinutes));
 
         if (_unsaved.Count == 0)
         {
-            return;
+            return true;
         }
 
         try
@@ -162,10 +178,51 @@ internal sealed class TradePriceStreamBackgroundService(
             await scopes.SendAsync(new SaveTradePriceMinutesCommand([.. _unsaved.Values]), stoppingToken);
             logger.LogDebug("Saved {Minutes} minutes by price of Bybit.", _unsaved.Count);
             _unsaved.Clear();
+
+            return true;
         }
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
             logger.LogError(exception, "Saving {Minutes} minutes by price failed; it is tried again at the next minute.", _unsaved.Count);
+
+            return false;
+        }
+    }
+
+    // The hours that ended between the two moments, each followed by its day when it is the last hour of one.
+    private void Ended(DateTimeOffset from, DateTimeOffset to)
+    {
+        for (DateTimeOffset end = new DateTimeOffset(from.UtcTicks - from.UtcTicks % Hour.Ticks, TimeSpan.Zero) + Hour; end <= to; end += Hour)
+        {
+            _unbuilt.Add(new BuildTradePricePeriodCommand(TradePricePeriod.Hour, end - Hour));
+
+            if (end.TimeOfDay == TimeSpan.Zero)
+            {
+                _unbuilt.Add(new BuildTradePricePeriodCommand(TradePricePeriod.Day, end.AddDays(-1)));
+            }
+        }
+    }
+
+    // The hours and days that ended, in order, each in a scope of its own, once their minutes are stored. A build that fails is logged
+    // and tried again at the next minute, and the ones after it wait.
+    private async Task BuildAsync(CancellationToken stoppingToken)
+    {
+        while (_unbuilt.Count > 0)
+        {
+            BuildTradePricePeriodCommand build = _unbuilt[0];
+
+            try
+            {
+                await scopes.SendAsync(build, stoppingToken);
+                logger.LogInformation("Built the {Period} by price from {Time:O}.", build.Period, build.Time);
+                _unbuilt.RemoveAt(0);
+            }
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(exception, "Building the {Period} by price from {Time:O} failed; it is tried again at the next minute.", build.Period, build.Time);
+
+                return;
+            }
         }
     }
 

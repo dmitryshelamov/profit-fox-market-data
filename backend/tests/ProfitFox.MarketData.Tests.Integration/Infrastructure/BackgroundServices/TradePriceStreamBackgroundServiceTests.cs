@@ -241,7 +241,7 @@ public class TradePriceStreamBackgroundServiceTests
     public async Task An_hour_is_built_once_its_last_minute_is_saved_and_a_day_once_its_last_hour_is_built()
     {
         // The service starts at 23:58:59; the minute of 23:59 is saved at 00:00:05.
-        DateTimeOffset midnight = Minute.Date.AddDays(1);
+        var midnight = new DateTimeOffset(Minute.UtcDateTime.Date.AddDays(1), TimeSpan.Zero);
         _time.SetUtcNow(midnight.AddMinutes(-1).AddSeconds(-1));
         await StartAsync();
         Trade(SolLinear, midnight.AddSeconds(-50), price: 58.10m, size: 2m, bought: true);

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using Dapper;
 
 using MediatR;
@@ -83,8 +85,9 @@ public class BuildTradePricePeriodCommandHandlerTests
 
         return
         [
-            .. rows.Select(row =>
-                $"{(row.InstrumentId == Sol.Id ? "SOL" : "BTC")} {row.Time:yyyy-MM-dd HH:mm} {row.Price:0.####} {row.BuyVolume:0.####} {row.SellVolume:0.####} {row.BuyCount} {row.SellCount}")
+            .. rows.Select(row => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{(row.InstrumentId == Sol.Id ? "SOL" : "BTC")} {row.Time:yyyy-MM-dd HH:mm} {row.Price:0.####} {row.BuyVolume:0.####} {row.SellVolume:0.####} {row.BuyCount} {row.SellCount}"))
         ];
     }
 
