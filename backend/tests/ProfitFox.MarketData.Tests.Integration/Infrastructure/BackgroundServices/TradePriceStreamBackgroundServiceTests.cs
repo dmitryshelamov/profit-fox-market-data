@@ -237,6 +237,18 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_collection_that_is_off_builds_no_hour_and_no_day()
+    {
+        var midnight = new DateTimeOffset(Minute.UtcDateTime.Date.AddDays(1), TimeSpan.Zero);
+        _time.SetUtcNow(midnight.AddMinutes(-1).AddSeconds(-1));
+        await StartAsync(bybit: false);
+
+        await PassUntilAsync(midnight.AddSeconds(5));
+
+        Assert.That(_sent.OfType<BuildTradePricePeriodCommand>(), Is.Empty);
+    }
+
+    [Test]
     public async Task A_large_order_is_saved_within_two_seconds_of_its_coming_and_a_small_one_only_in_its_minute()
     {
         await StartAsync();
@@ -318,6 +330,27 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_start_builds_the_ended_hours_of_its_day_and_of_the_day_before_and_that_day_once_its_first_minute_is_saved()
+    {
+        // The service stopped at 14:59:58 and starts at 15:00:20: the hour of 14:00 was not built.
+        _time.SetUtcNow(Minute.AddMinutes(55).AddSeconds(20));
+        await StartAsync();
+
+        await PassUntilAsync(Minute.AddMinutes(56).AddSeconds(5));
+
+        BuildTradePricePeriodCommand[] builds = [.. _sent.OfType<BuildTradePricePeriodCommand>()];
+        DateTimeOffset yesterday = new DateTimeOffset(Minute.UtcDateTime.Date, TimeSpan.Zero).AddDays(-1);
+        Assert.That(
+            builds,
+            Is.EqualTo(
+                [
+                    .. Enumerable.Range(start: 0, count: 24).Select(hour => new BuildTradePricePeriodCommand(TradePricePeriod.Hour, yesterday.AddHours(hour))),
+                    new BuildTradePricePeriodCommand(TradePricePeriod.Day, yesterday),
+                    .. Enumerable.Range(start: 0, count: 15).Select(hour => new BuildTradePricePeriodCommand(TradePricePeriod.Hour, yesterday.AddDays(1).AddHours(hour)))
+                ]));
+    }
+
+    [Test]
     public async Task A_start_leaves_its_minute_not_covered_and_the_minutes_after_it_covered()
     {
         // The service starts at 14:05:20, and the stream hears SOLUSDT from then on.
@@ -340,15 +373,14 @@ public class TradePriceStreamBackgroundServiceTests
         Trade(SolLinear, midnight.AddSeconds(-50), price: 58.10m, size: 2m, bought: true);
 
         await PassUntilAsync(midnight.AddSeconds(4));
-        int early = _sent.Count;
+        int before = _sent.Count;
         await PassUntilAsync(midnight.AddSeconds(5));
 
         Assert.Multiple(() =>
         {
-            Assert.That(early, Is.Zero);
-            Assert.That(_sent[0], Is.TypeOf<SaveTradePriceMinutesCommand>());
+            Assert.That(_sent[before], Is.TypeOf<SaveTradePriceMinutesCommand>());
             Assert.That(
-                _sent.Skip(1),
+                _sent.Skip(before + 1),
                 Is.EqualTo(
                     new object[]
                     {
@@ -375,7 +407,8 @@ public class TradePriceStreamBackgroundServiceTests
         Assert.Multiple(() =>
         {
             Assert.That(whileFailing, Is.Zero);
-            Assert.That(_sent.OfType<BuildTradePricePeriodCommand>(), Is.EqualTo(new[] { new BuildTradePricePeriodCommand(TradePricePeriod.Hour, hour.AddHours(-1)) }));
+            Assert.That(_sent.OfType<BuildTradePricePeriodCommand>().Last(), Is.EqualTo(new BuildTradePricePeriodCommand(TradePricePeriod.Hour, hour.AddHours(-1))));
+            Assert.That(_sent.OfType<BuildTradePricePeriodCommand>().Count(build => build.Time == hour.AddHours(-1)), Is.EqualTo(1));
         });
     }
 

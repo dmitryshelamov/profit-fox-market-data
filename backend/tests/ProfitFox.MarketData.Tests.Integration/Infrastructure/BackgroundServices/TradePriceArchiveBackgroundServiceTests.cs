@@ -71,6 +71,10 @@ public class TradePriceArchiveBackgroundServiceTests
 
     private static readonly Instrument SolSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("SOL"));
 
+    private static readonly Instrument BtcLinear = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear());
+
+    private static readonly Instrument BtcSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot());
+
     private static readonly Instrument SolUsdcSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("SOL", quoteAsset: "USDC"));
 
     private WatchedTimeProvider _time = null!;
@@ -90,6 +94,7 @@ public class TradePriceArchiveBackgroundServiceTests
                 {
                     ["TradePriceArchive:Bybit:Enabled"] = bybit.ToString(),
                     ["TradePriceArchive:MegabitsPerSecond"] = "20",
+                    ["TradePriceArchive:Parallelism"] = "1",
                     ["TradePriceStream:LargeTradeMinTurnover"] = "25000"
                 })
             .Build();
@@ -98,6 +103,24 @@ public class TradePriceArchiveBackgroundServiceTests
 
         await _service.StartAsync(CancellationToken.None);
         Assert.That(await _time.NextWaitAsync(), Is.EqualTo(Idle));
+    }
+
+    // Every command for the instruments gives what the function says for the instrument and the commands it was sent before.
+    private void Answer(Func<Guid, int, RebuildTradePriceDayResult> result, params Instrument[] instruments)
+    {
+        _sender.Send(new GetInstrumentsQuery(Exchange.Bybit), Arg.Any<CancellationToken>()).Returns([.. instruments.Select(instrument => instrument.ToInternal())]);
+        _sender.Send(Arg.Any<RebuildTradePriceDayCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var command = (RebuildTradePriceDayCommand)call[0]!;
+
+                lock (_sent)
+                {
+                    _sent.Add(command);
+
+                    return result(command.InstrumentId, _sent.Count(sent => sent.InstrumentId == command.InstrumentId) - 1);
+                }
+            });
     }
 
     private ServiceProvider Services(IConfiguration configuration)
@@ -128,6 +151,17 @@ public class TradePriceArchiveBackgroundServiceTests
             () => _ = services.GetRequiredService<IOptions<TradePriceArchiveSettings>>().Value);
 
         Assert.That(failure!.Message, Does.Contain($"TradePriceArchive:{key}"));
+    }
+
+    [Test]
+    public async Task A_file_that_cannot_be_read_leaves_the_other_instruments_read_in_its_round()
+    {
+        Answer((instrumentId, sent) => sent > 0 ? RebuildTradePriceDayResult.NothingLeft
+            : instrumentId == SolLinear.Id ? RebuildTradePriceDayResult.Unreadable : RebuildTradePriceDayResult.Rebuilt, SolLinear, SolSpot);
+
+        await StartAsync();
+
+        Assert.That(_sent.Take(2).Select(sent => sent.InstrumentId), Is.EqualTo(new[] { SolLinear.Id, SolSpot.Id }));
     }
 
     [Test]
@@ -174,5 +208,15 @@ public class TradePriceArchiveBackgroundServiceTests
             Assert.That(atStart, Is.EqualTo(20));
             Assert.That(_services!.GetRequiredService<BybitArchiveBandwidth>().MegabitsPerSecond, Is.EqualTo(40));
         });
+    }
+
+    [Test]
+    public async Task Three_files_in_a_row_that_cannot_be_read_stop_the_round_until_the_idle_wait()
+    {
+        Answer((_, _) => RebuildTradePriceDayResult.Unreadable, SolLinear, SolSpot, BtcLinear, BtcSpot);
+
+        await StartAsync();
+
+        Assert.That(_sent, Has.Count.EqualTo(3));
     }
 }

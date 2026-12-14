@@ -102,6 +102,31 @@ public class BybitCandleStreamClientTests
         return await _closed.Reader.ReadAsync().AsTask().WaitAsync(Patience);
     }
 
+    // A listener of trades that writes when symbols are heard and lost, as "heard Linear A,B" and "lost Linear A,B".
+    private (IBybitTradeListener Listener, Channel<string> Events) EventListener()
+    {
+        var events = Channel.CreateUnbounded<string>();
+        IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
+        listener.When(trades => trades.Heard(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>()))
+            .Do(call => events.Writer.TryWrite($"heard {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)}"));
+        listener.When(trades => trades.Lost(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>()))
+            .Do(call => events.Writer.TryWrite($"lost {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)}"));
+
+        return (listener, events);
+    }
+
+    private static List<string> Drain(Channel<string> events)
+    {
+        var drained = new List<string>();
+
+        while (events.Reader.TryRead(out string? next))
+        {
+            drained.Add(next);
+        }
+
+        return drained;
+    }
+
     [Test]
     public async Task A_candle_comes_when_Bybit_confirms_it_and_not_while_its_minute_goes_on()
     {
@@ -189,6 +214,18 @@ public class BybitCandleStreamClientTests
     }
 
     [Test]
+    public async Task A_disposed_subscription_tells_the_listener_of_trades_that_its_symbols_are_lost()
+    {
+        (IBybitTradeListener listener, Channel<string> events) = EventListener();
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        IAsyncDisposable subscription = await SubscribeAsync(BybitCategory.Spot, "BTCUSDT", "ETHUSDT");
+
+        await subscription.DisposeAsync();
+
+        Assert.That(Drain(events), Is.EqualTo(new[] { "heard Spot BTCUSDT,ETHUSDT", "lost Spot BTCUSDT,ETHUSDT" }));
+    }
+
+    [Test]
     public async Task A_listener_of_trades_that_fails_leaves_the_buy_volume_of_the_candle_as_it_is()
     {
         IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
@@ -200,6 +237,23 @@ public class BybitCandleStreamClientTests
         await _server.PushAsync(Linear, "kline.1.BTCUSDT", FakeBybitSocketServer.Kline(Minute, open: 5m, high: 8m, low: 4m, close: 7m, volume: 2m, turnover: 10m));
 
         Assert.That((await ClosedAsync()).Candle.BuyVolume, Is.EqualTo(2m));
+    }
+
+    [Test]
+    public async Task A_subscription_Bybit_refuses_in_part_tells_the_listener_of_trades_that_the_symbols_heard_are_lost()
+    {
+        (IBybitTradeListener listener, Channel<string> events) = EventListener();
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        string[] symbols = [.. Enumerable.Range(start: 1, count: 12).Select(number => $"C{number}USDT")];
+        _server.RefusedTopics["kline.1.C11USDT"] = true;
+
+        Assert.ThrowsAsync<TransientExchangeException>(() => SubscribeAsync(BybitCategory.Linear, symbols));
+
+        List<string> told = Drain(events);
+        Assert.That(
+            told.Where(told => told.StartsWith("lost", StringComparison.Ordinal)),
+            Is.EquivalentTo(told.Where(told => told.StartsWith("heard", StringComparison.Ordinal)).Select(heard => "lost" + heard["heard".Length..])));
+        Assert.That(told, Does.Contain("heard Linear " + string.Join(",", symbols.Take(10))));
     }
 
     [Test]

@@ -77,6 +77,15 @@ public class BybitTradeArchiveClientTests
         return $"1,{time.ToUnixTimeMilliseconds()},71462.6,{volume},{side},0";
     }
 
+    [TestCase("time,qty,taker", "1,2,Buy")]
+    [TestCase("timestamp,symbol,side,size,price", "not-a-time,BTCUSDT,Buy,1,100")]
+    public void A_file_read_trade_by_trade_whose_lines_cannot_be_read_is_an_answer_that_cannot_be_used(string header, string line)
+    {
+        _bybit.RespondBytes(Gzip(header, line));
+
+        Assert.ThrowsAsync<ExchangeAnswerUnusableException>(() => _archive.ReadTradesAsync(Linear, Day, _ => { }, CancellationToken.None));
+    }
+
     [Test]
     public async Task A_day_Bybit_has_no_archive_of_gives_nothing()
     {

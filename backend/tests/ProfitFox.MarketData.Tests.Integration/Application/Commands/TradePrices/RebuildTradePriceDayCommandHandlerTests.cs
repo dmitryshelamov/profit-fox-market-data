@@ -15,6 +15,7 @@ using ProfitFox.MarketData.Application.Commands.TradePrices.AddTradePriceCoverag
 using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
 using ProfitFox.MarketData.Application.Commands.TradePrices.RebuildTradePriceDay;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
+using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Domain.Entities.TradePrices.Enums;
@@ -37,6 +38,7 @@ public class RebuildTradePriceDayCommandHandlerTests
     {
         await IntegrationEnvironment.ResetDatabase();
         _files = [];
+        _failures = [];
         _asked = [];
         _archive = Substitute.For<IBybitTradeArchiveClient>();
         _archive.ReadTradesAsync(Arg.Any<BybitListedInstrument>(), Arg.Any<DateOnly>(), Arg.Any<Action<BybitArchiveTrade>>(), Arg.Any<CancellationToken>())
@@ -67,6 +69,7 @@ public class RebuildTradePriceDayCommandHandlerTests
     private static readonly Instrument Young = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("NEW", launchTime: Launched));
 
     private Dictionary<(string Symbol, DateOnly Day), BybitArchiveTrade[]> _files = null!;
+    private Dictionary<DateOnly, Exception> _failures = null!;
     private List<DateOnly> _asked = null!;
     private IBybitTradeArchiveClient _archive = null!;
     private ServiceProvider _services = null!;
@@ -76,6 +79,11 @@ public class RebuildTradePriceDayCommandHandlerTests
     {
         DateOnly day = call.Arg<DateOnly>();
         _asked.Add(day);
+
+        if (_failures.TryGetValue(day, out Exception? failure))
+        {
+            return Task.FromException<long?>(failure);
+        }
 
         if (!_files.TryGetValue((call.Arg<BybitListedInstrument>()!.Symbol, day), out BybitArchiveTrade[]? trades))
         {
@@ -139,6 +147,35 @@ public class RebuildTradePriceDayCommandHandlerTests
         await using var connection = new NpgsqlConnection(IntegrationEnvironment.ConnectionString);
 
         return [.. await connection.QueryAsync<string>(sql)];
+    }
+
+    [TestCase(typeof(TransientExchangeException))]
+    [TestCase(typeof(ExchangeAnswerUnusableException))]
+    public async Task A_day_whose_file_cannot_be_read_is_marked_so_an_older_day_goes_on_and_it_is_asked_again_a_day_later(Type failure)
+    {
+        _failures[Yesterday] = (Exception)Activator.CreateInstance(failure, "The file broke.", null)!;
+        _files[("SOLUSDT", Yesterday.AddDays(-1))] = [Bought(Midnight.AddDays(-1).AddHours(9), price: 58m, size: 1m)];
+
+        RebuildTradePriceDayResult first = await RebuildAsync(Sol, Yesterday.AddDays(-1), RequestedAt);
+        RebuildTradePriceDayResult second = await RebuildAsync(Sol, Yesterday.AddDays(-1), RequestedAt.AddHours(1));
+        RebuildTradePriceDayResult third = await RebuildAsync(Sol, Yesterday.AddDays(-1), RequestedAt.AddHours(2));
+        string[] marked = await QueryAsync("SELECT to_char(day, 'DD.MM') || ' ' || state FROM trade_price_archive_days ORDER BY day");
+        _failures.Remove(Yesterday);
+        _files[("SOLUSDT", Yesterday)] = [Bought(Midnight.AddHours(9), price: 58m, size: 1m)];
+        RebuildTradePriceDayResult dayLater = await RebuildAsync(Sol, Yesterday.AddDays(-1), RequestedAt.AddHours(25));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(new[] { first, second, third, dayLater },
+                Is.EqualTo(
+                    new[]
+                    {
+                        RebuildTradePriceDayResult.Unreadable, RebuildTradePriceDayResult.Rebuilt, RebuildTradePriceDayResult.NothingLeft,
+                        RebuildTradePriceDayResult.Rebuilt
+                    }));
+            Assert.That(marked, Is.EqualTo(new[] { "12.12 Rebuilt", "13.12 Unreadable" }));
+            Assert.That(_asked, Is.EqualTo(new[] { Yesterday, Yesterday.AddDays(-1), Yesterday }));
+        });
     }
 
     [Test]
