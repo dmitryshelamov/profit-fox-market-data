@@ -26,8 +26,8 @@ public sealed class CreateTradePriceCoverageTableMigration : Migration
             BEGIN
                 DELETE FROM trade_price_coverage WHERE to_time <= now() - INTERVAL '90 days';
                 UPDATE trade_price_coverage
-                SET from_time = date_trunc('minute', now() - INTERVAL '90 days')
-                WHERE from_time < date_trunc('minute', now() - INTERVAL '90 days');
+                SET from_time = date_trunc('minute', now() - INTERVAL '90 days', 'UTC')
+                WHERE from_time < date_trunc('minute', now() - INTERVAL '90 days', 'UTC');
             END
             $$;
 

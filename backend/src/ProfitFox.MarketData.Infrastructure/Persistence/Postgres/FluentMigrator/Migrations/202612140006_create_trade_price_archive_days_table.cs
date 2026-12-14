@@ -7,8 +7,8 @@ public sealed class CreateTradePriceArchiveDaysTableMigration : Migration
 {
     // The days of every collected instrument the archive of trades of Bybit settled: Rebuilt, when its file rebuilt the day, or
     // NoArchive, when there was still none two days after the day ended; when it was checked. A day without a row is still to read. A
-    // plain table: a job of the database cuts it to the last 90 days once a day, as the days it marks are dropped from the tables of
-    // trades by price.
+    // plain table: a job of the database cuts it to the last 90 days of UTC once a day, whatever the time zone of its session, as the days
+    // it marks are dropped from the tables of trades by price.
     public override void Up()
     {
         Execute.Sql(
@@ -26,7 +26,7 @@ public sealed class CreateTradePriceArchiveDaysTableMigration : Migration
             LANGUAGE plpgsql
             AS $$
             BEGIN
-                DELETE FROM trade_price_archive_days WHERE day < (now() - INTERVAL '90 days')::date;
+                DELETE FROM trade_price_archive_days WHERE day < ((now() AT TIME ZONE 'UTC') - INTERVAL '90 days')::date;
             END
             $$;
 
