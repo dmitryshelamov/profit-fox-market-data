@@ -23,8 +23,11 @@
     `OrderBookStreamBackgroundServiceTests`, помощник `Trade`: тип `IBybitTradeListener` и сделка `BybitStreamTrade` с категорией
     linear по умолчанию; утверждения тестов стен не тронуты. «Spot не доходит до стен» проверяют `TradeRelayTests` и новый тест
     стен через DI; `A_listener_of_trades_that_fails_leaves_the_buy_volume_of_the_candle_as_it_is` — только тип слушателя.
-- [ ] 1.2 `IBybitTradeListener` вместо `IBybitLinearTradeListener`, ретранслятор на двух получателей (решение 1).
+- [x] 1.2 `IBybitTradeListener` вместо `IBybitLinearTradeListener`, ретранслятор на двух получателей (решение 1).
   Проверка: тесты 1.1 зелёные.
+  - 2026-12-14: `TradeRelay` (стены — только linear, сбор — все сделки и события), `BybitCandleStreamClient` отдаёт сделки
+    обеих категорий и события «слышен с T» (подписка, возврат соединения) и «потерян» (обрыв). Тесты 1.1 зелёные; весь
+    `dotnet test`: 375 из 375 (Unit) и 894 из 894 (Integration); сборка без предупреждений, формат чистый.
 
 ## 2. Минуты по ценам
 
