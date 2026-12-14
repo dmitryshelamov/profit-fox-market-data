@@ -11,7 +11,7 @@ using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 
 using ProfitFox.MarketData.Application.Exceptions;
-using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 using ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
@@ -102,6 +102,31 @@ public class BybitCandleStreamClientTests
         return await _closed.Reader.ReadAsync().AsTask().WaitAsync(Patience);
     }
 
+    // A listener of trades that writes when symbols are heard and lost, as "heard Linear A,B" and "lost Linear A,B".
+    private (IBybitTradeListener Listener, Channel<string> Events) EventListener()
+    {
+        var events = Channel.CreateUnbounded<string>();
+        IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
+        listener.When(trades => trades.Heard(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>()))
+            .Do(call => events.Writer.TryWrite($"heard {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)}"));
+        listener.When(trades => trades.Lost(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>()))
+            .Do(call => events.Writer.TryWrite($"lost {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)}"));
+
+        return (listener, events);
+    }
+
+    private static List<string> Drain(Channel<string> events)
+    {
+        var drained = new List<string>();
+
+        while (events.Reader.TryRead(out string? next))
+        {
+            drained.Add(next);
+        }
+
+        return drained;
+    }
+
     [Test]
     public async Task A_candle_comes_when_Bybit_confirms_it_and_not_while_its_minute_goes_on()
     {
@@ -189,10 +214,22 @@ public class BybitCandleStreamClientTests
     }
 
     [Test]
+    public async Task A_disposed_subscription_tells_the_listener_of_trades_that_its_symbols_are_lost()
+    {
+        (IBybitTradeListener listener, Channel<string> events) = EventListener();
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        IAsyncDisposable subscription = await SubscribeAsync(BybitCategory.Spot, "BTCUSDT", "ETHUSDT");
+
+        await subscription.DisposeAsync();
+
+        Assert.That(Drain(events), Is.EqualTo(new[] { "heard Spot BTCUSDT,ETHUSDT", "lost Spot BTCUSDT,ETHUSDT" }));
+    }
+
+    [Test]
     public async Task A_listener_of_trades_that_fails_leaves_the_buy_volume_of_the_candle_as_it_is()
     {
-        IBybitLinearTradeListener listener = Substitute.For<IBybitLinearTradeListener>();
-        listener.When(trades => trades.Traded(Arg.Any<BybitLinearTrade>())).Do(_ => throw new InvalidOperationException("The listener failed."));
+        IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
+        listener.When(trades => trades.Traded(Arg.Any<BybitStreamTrade>())).Do(_ => throw new InvalidOperationException("The listener failed."));
         _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
         await SubscribeAsync(BybitCategory.Linear, "BTCUSDT");
 
@@ -203,11 +240,44 @@ public class BybitCandleStreamClientTests
     }
 
     [Test]
-    public async Task Every_linear_trade_goes_to_the_listener_of_trades_as_well_and_a_trade_of_spot_does_not()
+    public async Task A_subscription_Bybit_refuses_in_part_tells_the_listener_of_trades_that_the_symbols_heard_are_lost()
     {
-        var heard = Channel.CreateUnbounded<BybitLinearTrade>();
-        IBybitLinearTradeListener listener = Substitute.For<IBybitLinearTradeListener>();
-        listener.When(trades => trades.Traded(Arg.Any<BybitLinearTrade>())).Do(call => heard.Writer.TryWrite(call.Arg<BybitLinearTrade>()!));
+        (IBybitTradeListener listener, Channel<string> events) = EventListener();
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        string[] symbols = [.. Enumerable.Range(start: 1, count: 12).Select(number => $"C{number}USDT")];
+        _server.RefusedTopics["kline.1.C11USDT"] = true;
+
+        Assert.ThrowsAsync<TransientExchangeException>(() => SubscribeAsync(BybitCategory.Linear, symbols));
+
+        List<string> told = Drain(events);
+        Assert.That(
+            told.Where(told => told.StartsWith("lost", StringComparison.Ordinal)),
+            Is.EquivalentTo(told.Where(told => told.StartsWith("heard", StringComparison.Ordinal)).Select(heard => "lost" + heard["heard".Length..])));
+        Assert.That(told, Does.Contain("heard Linear " + string.Join(",", symbols.Take(10))));
+    }
+
+    [Test]
+    public async Task A_trade_goes_to_the_listener_of_trades_with_its_time_to_the_millisecond()
+    {
+        var heard = Channel.CreateUnbounded<BybitStreamTrade>();
+        IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
+        listener.When(trades => trades.Traded(Arg.Any<BybitStreamTrade>())).Do(call => heard.Writer.TryWrite(call.Arg<BybitStreamTrade>()!));
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        await SubscribeAsync(BybitCategory.Spot, "SOLUSDT");
+
+        await _server.PushAsync(Spot, "publicTrade.SOLUSDT", FakeBybitSocketServer.Trade("SOLUSDT", Minute.AddMilliseconds(312), "Sell", quantity: 1.5m, price: 58.11m));
+
+        Assert.That(
+            await heard.Reader.ReadAsync().AsTask().WaitAsync(Patience),
+            Is.EqualTo(new BybitStreamTrade(BybitCategory.Spot, "SOLUSDT", Minute.AddMilliseconds(312), Price: 58.11m, Size: 1.5m, TakerIsBuyer: false)));
+    }
+
+    [Test]
+    public async Task Every_trade_goes_to_the_listener_of_trades_as_well_with_its_category()
+    {
+        var heard = Channel.CreateUnbounded<BybitStreamTrade>();
+        IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
+        listener.When(trades => trades.Traded(Arg.Any<BybitStreamTrade>())).Do(call => heard.Writer.TryWrite(call.Arg<BybitStreamTrade>()!));
         _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
         await SubscribeAsync(BybitCategory.Spot, "BTCUSDT");
         await SubscribeAsync(BybitCategory.Linear, "BTCUSDT");
@@ -222,16 +292,22 @@ public class BybitCandleStreamClientTests
         await _server.PushAsync(Linear, "kline.1.BTCUSDT", FakeBybitSocketServer.Kline(Minute, open: 5m, high: 8m, low: 4m, close: 7m, volume: 3m, turnover: 18m));
         (string Symbol, Candle Candle)[] closed = [await ClosedAsync(), await ClosedAsync()];
 
-        BybitLinearTrade[] trades = [await heard.Reader.ReadAsync().AsTask().WaitAsync(Patience), await heard.Reader.ReadAsync().AsTask().WaitAsync(Patience)];
+        BybitStreamTrade[] trades =
+        [
+            await heard.Reader.ReadAsync().AsTask().WaitAsync(Patience),
+            await heard.Reader.ReadAsync().AsTask().WaitAsync(Patience),
+            await heard.Reader.ReadAsync().AsTask().WaitAsync(Patience)
+        ];
         Assert.Multiple(() =>
         {
             Assert.That(
                 trades,
-                Is.EqualTo(
+                Is.EquivalentTo(
                     new[]
                     {
-                        new BybitLinearTrade("BTCUSDT", Minute, Price: 240m, Size: 2m, TakerIsBuyer: true),
-                        new BybitLinearTrade("BTCUSDT", Minute.AddSeconds(59), Price: 241m, Size: 1m, TakerIsBuyer: false)
+                        new BybitStreamTrade(BybitCategory.Spot, "BTCUSDT", Minute, Price: 100m, Size: 5m, TakerIsBuyer: true),
+                        new BybitStreamTrade(BybitCategory.Linear, "BTCUSDT", Minute, Price: 240m, Size: 2m, TakerIsBuyer: true),
+                        new BybitStreamTrade(BybitCategory.Linear, "BTCUSDT", Minute.AddSeconds(59), Price: 241m, Size: 1m, TakerIsBuyer: false)
                     }));
             Assert.That(heard.Reader.TryRead(out _), Is.False);
             Assert.That(
@@ -284,6 +360,32 @@ public class BybitCandleStreamClientTests
                 forming.Candle,
                 Is.EqualTo(new Candle(Minute.AddMinutes(1), open: 100m, high: 103m, low: 100m, close: 103m, volume: 3m, turnover: 303m, buyVolume: 2m)));
             Assert.That(_forming.Reader.TryRead(out _), Is.False);
+        });
+    }
+
+    [Test]
+    public async Task The_listener_of_trades_hears_the_symbols_once_subscribed_and_loses_them_while_their_connection_is_broken()
+    {
+        var events = Channel.CreateUnbounded<string>();
+        IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
+        listener.When(trades => trades.Heard(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>()))
+            .Do(call => events.Writer.TryWrite(
+                $"heard {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)} {call.Arg<DateTimeOffset>():HH:mm:ss}"));
+        listener.When(trades => trades.Lost(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>()))
+            .Do(call => events.Writer.TryWrite($"lost {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)}"));
+        _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);
+        await SubscribeAsync(BybitCategory.Linear, "BTCUSDT", "ETHUSDT");
+        string subscribed = await events.Reader.ReadAsync().AsTask().WaitAsync(Patience);
+
+        _time.Advance(TimeSpan.FromSeconds(10));
+        _server.BreakConnections();
+
+        string[] broken = [await events.Reader.ReadAsync().AsTask().WaitAsync(Patience), await events.Reader.ReadAsync().AsTask().WaitAsync(Patience)];
+        Assert.Multiple(() =>
+        {
+            Assert.That(subscribed, Is.EqualTo("heard Linear BTCUSDT,ETHUSDT 08:59:30"));
+            Assert.That(broken, Is.EqualTo(new[] { "lost Linear BTCUSDT,ETHUSDT", "heard Linear BTCUSDT,ETHUSDT 08:59:40" }));
+            Assert.That(events.Reader.TryRead(out _), Is.False);
         });
     }
 

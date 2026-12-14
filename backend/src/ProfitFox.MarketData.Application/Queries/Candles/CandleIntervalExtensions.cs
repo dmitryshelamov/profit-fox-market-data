@@ -24,4 +24,14 @@ public static class CandleIntervalExtensions
     {
         return (time.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) % interval.Length().Ticks == 0;
     }
+
+    /// <summary>
+    ///     The start of the candle of the interval that <paramref name="time" /> falls in.
+    /// </summary>
+    public static DateTimeOffset StartOf(this CandleInterval interval, DateTimeOffset time)
+    {
+        long sinceEpoch = time.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
+
+        return new DateTimeOffset(time.UtcTicks - sinceEpoch % interval.Length().Ticks, TimeSpan.Zero);
+    }
 }

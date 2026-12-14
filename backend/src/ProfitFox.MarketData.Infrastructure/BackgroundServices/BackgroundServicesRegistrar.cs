@@ -9,6 +9,8 @@ using ProfitFox.MarketData.Application.Contracts.OpenInterest;
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Feeds;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.TradePrices;
+using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Infrastructure.Exchanges;
 using ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
 
@@ -19,9 +21,9 @@ internal static class BackgroundServicesRegistrar
     /// <summary>
     ///     The background sync of the catalog, the background loading of candles, the stream of closed candles, the filling of buy
     ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations,
-    ///     the collection of order books and the loading of the long/short ratio and the read of the trading schedule with their
-    ///     settings, and the instruments whose whole history they load; an app with a broken section stops at start rather than never
-    ///     working.
+    ///     the collection of order books, the collection of trades by price and its archive, the loading of the long/short ratio and the
+    ///     read of the trading schedule with their settings, and the instruments whose whole history they load; an app with a broken
+    ///     section stops at start rather than never working.
     /// </summary>
     public static void Configure(IConfiguration configuration, IServiceCollection services)
     {
@@ -126,11 +128,34 @@ internal static class BackgroundServicesRegistrar
             .Validate(stream => stream.MaxWallsPerSide > 0, "OrderBookStream:MaxWallsPerSide must be above zero.")
             .ValidateOnStart();
         services.AddSingleton<OrderBookStreamMetrics>();
-        services.AddSingleton<LinearTradeRelay>();
+        services.AddSingleton<TradeRelay>();
         services.AddSingleton<LiveOrderBooks>();
         services.AddSingleton<ILiveOrderBooks>(provider => provider.GetRequiredService<LiveOrderBooks>());
-        services.AddSingleton<IBybitLinearTradeListener>(provider => provider.GetRequiredService<LinearTradeRelay>());
+        services.AddSingleton<IBybitTradeListener>(provider => provider.GetRequiredService<TradeRelay>());
         services.AddHostedService<OrderBookStreamBackgroundService>();
+
+        services.AddOptions<TradePriceStreamSettings>()
+            .Bind(configuration.GetSection(TradePriceStreamSettings.Section))
+            .Validate(stream => stream.LateSeconds is >= 1 and <= 30, "TradePriceStream:LateSeconds must be from 1 to 30.")
+            .Validate(stream => stream.KeepMinutes is >= 2 and <= 60, "TradePriceStream:KeepMinutes must be from 2 to 60.")
+            .Validate(stream => stream.LargeTradeMinTurnover > 0, "TradePriceStream:LargeTradeMinTurnover must be above zero.")
+            .ValidateOnStart();
+        services.AddSingleton<TradePriceMetrics>();
+        services.AddSingleton<LiveTradePrices>();
+        services.AddSingleton<ILiveTradePrices>(provider => provider.GetRequiredService<LiveTradePrices>());
+        services.AddHostedService<TradePriceStreamBackgroundService>();
+
+        services.AddOptions<TradePriceArchiveSettings>()
+            .Bind(configuration.GetSection(TradePriceArchiveSettings.Section))
+            .Validate(archive => archive.HistoryDays is >= 1 and <= 90, "TradePriceArchive:HistoryDays must be from 1 to 90.")
+            .Validate(archive => archive.MegabitsPerSecond is >= 1 and <= 80, "TradePriceArchive:MegabitsPerSecond must be from 1 to 80.")
+            .Validate(archive => archive.Parallelism is >= 1 and <= 8, "TradePriceArchive:Parallelism must be from 1 to 8.")
+            .Validate(archive => archive.IdleSeconds > 0, "TradePriceArchive:IdleSeconds must be above zero.")
+            .ValidateOnStart();
+
+        // The bandwidth of the archive reads the speed at every read, so one broken after the start keeps its last valid settings.
+        LastValidOptionsMonitor<TradePriceArchiveSettings>.Register(services);
+        services.AddHostedService<TradePriceArchiveBackgroundService>();
 
         services.AddOptions<LongShortRatioSyncSettings>()
             .Bind(configuration.GetSection(LongShortRatioSyncSettings.Section))

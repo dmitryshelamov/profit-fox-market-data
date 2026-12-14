@@ -71,6 +71,9 @@ internal static class BybitRegistrar
 
         // A singleton, so a book of a pair it gave serves every request for five seconds.
         services.AddSingleton<IBybitOrderBookClient, BybitOrderBookClient>();
+
+        // One bandwidth for every read of the archive, whatever client reads.
+        services.AddSingleton<BybitArchiveBandwidth>();
         services.AddHttpClient<IBybitTradeArchiveClient, BybitTradeArchiveClient>(http => http.BaseAddress = TradeArchiveAddress);
     }
 }

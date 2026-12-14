@@ -19,6 +19,7 @@ internal sealed class ApplicationExceptionHandler(IProblemDetailsService problem
         int? status = exception switch
         {
             InstrumentNotFoundException => StatusCodes.Status404NotFound,
+            QueryRefusedException => StatusCodes.Status400BadRequest,
             ExchangeRefusedException => StatusCodes.Status400BadRequest,
             ExchangeTokenRejectedException or ExchangeAnswerUnusableException => StatusCodes.Status502BadGateway,
             ExchangePausedException or TransientExchangeException => StatusCodes.Status503ServiceUnavailable,

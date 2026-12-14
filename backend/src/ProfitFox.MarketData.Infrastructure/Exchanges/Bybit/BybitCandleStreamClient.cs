@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.Candles;
-using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 
@@ -23,14 +23,16 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 ///     The closed candle is not built from the trades: its open is the close of the minute before, not the first trade. The candle of
 ///     the minute that goes on is built from them. Bybit pushes one too, but never at the moment the trades were summed, so its volume
 ///     and the bought part would not agree. The built one is told once a second for the symbols that traded in that second. Every trade
-///     of a linear contract is told to the listener of trades too, so the walls of the order books count what was filled without a
-///     second subscription to the trades. CryptoExchange.Net reconnects and subscribes again.
+///     is told to the listener of trades too, with its category, and so is when the trades of the symbols are heard from and when they
+///     are lost (a break of the connection, or the end of the subscription), so the walls of the order books and the collection of trades
+///     by price count them without a second subscription.
+///     CryptoExchange.Net reconnects and subscribes again.
 /// </summary>
 internal sealed class BybitCandleStreamClient(
     IBybitSocketClient bybit,
     TimeProvider time,
     ILogger<BybitCandleStreamClient> logger,
-    IBybitLinearTradeListener? trades = null) : IBybitCandleStreamClient
+    IBybitTradeListener? listener = null) : IBybitCandleStreamClient
 {
     // The most topics Bybit takes in one subscribe request of spot; linear uses the same, so both lay out alike.
     private const int BatchSize = 10;
@@ -45,7 +47,9 @@ internal sealed class BybitCandleStreamClient(
         CancellationToken cancellationToken)
     {
         var trades = new BybitMinuteTrades();
-        var subscription = new Subscription(time.CreateTimer(_ => TellForming(category, trades, forming), state: null, FormingPeriod, FormingPeriod));
+        var subscription = new Subscription(
+            time.CreateTimer(_ => TellForming(category, trades, forming), state: null, FormingPeriod, FormingPeriod),
+            batch => Lose(category, batch));
 
         try
         {
@@ -56,8 +60,10 @@ internal sealed class BybitCandleStreamClient(
                 // The trades first, so they are counted by the time the first candle of the batch closes. They are seen from now on,
                 // and from the moment the connection is back after a break.
                 UpdateSubscription ofTrades = Subscribed(category, await SubscribeToTradesAsync(category, batch, trades, closed));
-                trades.Watch(batch, time.GetUtcNow());
-                ofTrades.ConnectionRestored += _ => trades.Watch(batch, time.GetUtcNow());
+                Watch(category, batch, trades);
+                subscription.Heard(batch);
+                ofTrades.ConnectionLost += () => Lose(category, batch);
+                ofTrades.ConnectionRestored += _ => Watch(category, batch, trades);
                 subscription.Add(ofTrades);
                 subscription.Add(Subscribed(category, await SubscribeToKlinesAsync(category, batch, trades, closed)));
             }
@@ -128,16 +134,43 @@ internal sealed class BybitCandleStreamClient(
         return result.Data;
     }
 
+    // The trades of the symbols are seen from now on, by the candles and by the listener of trades.
+    private void Watch(BybitCategory category, string[] symbols, BybitMinuteTrades trades)
+    {
+        DateTimeOffset now = time.GetUtcNow();
+        trades.Watch(symbols, now);
+
+        try
+        {
+            listener?.Heard(category, symbols, now);
+        }
+        catch (Exception exception)
+        {
+            // A listener that failed: the candles go on.
+            logger.LogError(exception, "The listener of trades was not told that {Count} {Category} symbols are heard.", symbols.Length, category);
+        }
+    }
+
+    private void Lose(BybitCategory category, string[] symbols)
+    {
+        try
+        {
+            listener?.Lost(category, symbols);
+        }
+        catch (Exception exception)
+        {
+            // A listener that failed: the candles go on.
+            logger.LogError(exception, "The listener of trades was not told that {Count} {Category} symbols are lost.", symbols.Length, category);
+        }
+    }
+
     // The side of a trade is that of its taker: a Buy is a trade the buyer started. A trade that completes the last closed minute of
-    // its symbol has the candle of that minute told again. A trade of a linear contract goes to the listener of trades as well.
+    // its symbol has the candle of that minute told again. Every trade goes to the listener of trades as well.
     private void Count(BybitCategory category, BybitTrade[] update, BybitMinuteTrades trades, Action<string, Candle> closed)
     {
         foreach (BybitTrade trade in update)
         {
-            if (category == BybitCategory.Linear)
-            {
-                Tell(trade);
-            }
+            Tell(category, trade);
 
             try
             {
@@ -154,11 +187,11 @@ internal sealed class BybitCandleStreamClient(
         }
     }
 
-    private void Tell(BybitTrade trade)
+    private void Tell(BybitCategory category, BybitTrade trade)
     {
         try
         {
-            trades?.Traded(new BybitLinearTrade(trade.Symbol, Utc(trade.Timestamp), trade.Price, trade.Quantity, trade.Side == OrderSide.Buy));
+            listener?.Traded(new BybitStreamTrade(category, trade.Symbol, Utc(trade.Timestamp), trade.Price, trade.Quantity, trade.Side == OrderSide.Buy));
         }
         catch (Exception exception)
         {
@@ -216,19 +249,32 @@ internal sealed class BybitCandleStreamClient(
         return new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc));
     }
 
-    private sealed class Subscription(ITimer formingTimer) : IAsyncDisposable
+    // Closing a subscription raises no event of a lost connection, so the symbols whose trades it heard are told lost when it closes.
+    private sealed class Subscription(ITimer formingTimer, Action<string[]> lose) : IAsyncDisposable
     {
         private readonly List<UpdateSubscription> _subscriptions = [];
+
+        private readonly List<string[]> _heard = [];
 
         public async ValueTask DisposeAsync()
         {
             await formingTimer.DisposeAsync();
             await Task.WhenAll(_subscriptions.Select(subscription => subscription.CloseAsync()));
+
+            foreach (string[] batch in _heard)
+            {
+                lose(batch);
+            }
         }
 
         public void Add(UpdateSubscription subscription)
         {
             _subscriptions.Add(subscription);
+        }
+
+        public void Heard(string[] batch)
+        {
+            _heard.Add(batch);
         }
     }
 }

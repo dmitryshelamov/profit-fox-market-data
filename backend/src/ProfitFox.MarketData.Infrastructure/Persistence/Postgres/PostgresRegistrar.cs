@@ -13,6 +13,7 @@ using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositori
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.LongShortRatio;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.OpenInterest;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.OrderBooks;
+using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.TradePrices;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Repositories.TradingSchedule;
 using ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Transactions;
 
@@ -43,6 +44,11 @@ internal static class PostgresRegistrar
         services.AddScoped<IOrderBookMinuteRepository, OrderBookMinuteRepository>();
         services.AddScoped<IOrderBookWallRepository, OrderBookWallRepository>();
         services.AddScoped<IOrderBookMapRepository, OrderBookMapRepository>();
+        services.AddScoped<ITradePriceMinuteRepository, TradePriceMinuteRepository>();
+        services.AddScoped<ITradePricePeriodRepository, TradePricePeriodRepository>();
+        services.AddScoped<ILargeTradeRepository, LargeTradeRepository>();
+        services.AddScoped<ITradePriceCoverageRepository, TradePriceCoverageRepository>();
+        services.AddScoped<ITradePriceArchiveRepository, TradePriceArchiveRepository>();
         services.AddScoped<ITInvestTradingDayRepository, TInvestTradingDayRepository>();
 
         // A database that does not answer in time is as unhealthy as one that fails.
