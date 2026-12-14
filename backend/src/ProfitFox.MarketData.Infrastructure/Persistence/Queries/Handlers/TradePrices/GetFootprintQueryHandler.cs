@@ -18,8 +18,8 @@ namespace ProfitFox.MarketData.Infrastructure.Persistence.Queries.Handlers.Trade
 
 /// <summary>
 ///     Reads the candles of the window from the shortest source that holds them whole: 5m and 15m from the minutes, 1h and 4h from the
-///     built hours, 1d from the built days, a period not built yet from what is shorter. The minutes the collection did not store yet are
-///     added from memory. A candle is covered when one range of the coverage holds all of it and it has ended.
+///     built hours, 1d from the built days, a period not built yet from what is shorter. The minutes the collection did not let go yet are
+///     taken from memory, read before storage, and left out of what storage gives. A candle is covered when one range of the coverage holds all of it and it has ended.
 /// </summary>
 internal sealed class GetFootprintQueryHandler(IInstrumentRepository instruments, NpgsqlConnection connection, ILiveTradePrices live, TimeProvider time)
     : IRequestHandler<GetFootprintQuery, FootprintInternal>
@@ -37,10 +37,22 @@ internal sealed class GetFootprintQueryHandler(IInstrumentRepository instruments
         bool days = window.Interval == CandleInterval.OneDay;
         bool hours = days || window.Interval is CandleInterval.OneHour or CandleInterval.FourHours;
 
+        // Memory first: a minute saved after this is left out of storage and taken from here, so none counts twice or not at all.
+        TradePriceMinute[] unsaved = [.. live.UnsavedMinutes(request.InstrumentId).Where(minute => minute.Time >= from && minute.Time < to)];
         TradePriceRowDb[] rows =
         [
             .. await connection.QueryAsync<TradePriceRowDb>(
-                TradePriceSourceQueries.Rows(request.InstrumentId, from, to, length, window.Step, days, hours, FootprintWindow.MaxRows, cancellationToken))
+                TradePriceSourceQueries.Rows(
+                    request.InstrumentId,
+                    from,
+                    to,
+                    length,
+                    window.Step,
+                    days,
+                    hours,
+                    FootprintWindow.MaxRows,
+                    [.. unsaved.Select(minute => minute.Time)],
+                    cancellationToken))
         ];
         var candles = new TradePriceBuckets(window.Step);
 
@@ -50,7 +62,7 @@ internal sealed class GetFootprintQueryHandler(IInstrumentRepository instruments
             candles.Add(row);
         }
 
-        foreach (TradePriceMinute minute in live.UnsavedMinutes(request.InstrumentId).Where(minute => minute.Time >= from && minute.Time < to))
+        foreach (TradePriceMinute minute in unsaved)
         {
             candles.Add(window.Interval.StartOf(minute.Time), minute);
         }

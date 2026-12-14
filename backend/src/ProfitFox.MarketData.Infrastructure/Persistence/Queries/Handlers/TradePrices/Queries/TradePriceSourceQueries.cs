@@ -17,7 +17,8 @@ internal static class TradePriceSourceQueries
     /// <summary>
     ///     The common table <c>source</c> of the rows by price of <c>[@From, @To)</c> of <c>@InstrumentId</c>, each with the start of the
     ///     period it sums in <c>time</c>: a whole day built from <c>trade_price_days</c> when <paramref name="days" />, a whole hour built
-    ///     from <c>trade_price_hours</c> when <paramref name="hours" /> and its day is not read whole, the rest from the minutes. A period is
+    ///     from <c>trade_price_hours</c> when <paramref name="hours" /> and its day is not read whole, the rest from the minutes but those
+    ///     in <c>@Unsaved</c>, which the read takes from the memory of the collection, even when their save is stored already. A period is
     ///     built when it has a row: the stream and the archive build an hour and a day once their minutes are stored, and they never change
     ///     after but by the archive, which builds them anew.
     /// </summary>
@@ -44,7 +45,7 @@ internal static class TradePriceSourceQueries
                 minutes AS (
                     SELECT minute AS time, price, buy_volume, sell_volume, buy_count, sell_count
                     FROM trade_price_minutes
-                    WHERE instrument_id = @InstrumentId AND minute >= @From AND minute < @To
+                    WHERE instrument_id = @InstrumentId AND minute >= @From AND minute < @To AND minute <> ALL (@Unsaved::timestamptz[])
                         AND date_trunc('hour', minute, 'UTC') NOT IN (SELECT time FROM built_hours)
                         AND date_trunc('day', minute, 'UTC') NOT IN (SELECT time FROM built_days)
                 ),
@@ -70,7 +71,8 @@ internal static class TradePriceSourceQueries
     ///     The rows by price of the period summed by the candle of <paramref name="bucket" /> they fall in, or all in one at the start of
     ///     the period without a bucket, and, with a
     ///     <paramref name="step" />, by the row of prices of that step: a row starts at a whole multiple of the step. When a candle has
-    ///     more than <paramref name="maxRows" /> rows, the read gives one row with no candle instead.
+    ///     more than <paramref name="maxRows" /> rows, the read gives one row with no candle instead. The minutes in
+    ///     <paramref name="unsaved" /> are left out.
     /// </summary>
     public static CommandDefinition Rows(
         Guid instrumentId,
@@ -81,6 +83,7 @@ internal static class TradePriceSourceQueries
         bool days,
         bool hours,
         int maxRows,
+        IReadOnlyCollection<DateTimeOffset> unsaved,
         CancellationToken cancellationToken)
     {
         string candle = bucket is null ? "@From::timestamptz" : "time_bucket(@Bucket, time)";
@@ -120,7 +123,8 @@ internal static class TradePriceSourceQueries
                 To = to.ToUniversalTime(),
                 Bucket = bucket,
                 Step = step,
-                MaxRows = maxRows
+                MaxRows = maxRows,
+                Unsaved = unsaved.Select(minute => minute.ToUniversalTime()).ToArray()
             },
             cancellationToken: cancellationToken);
     }

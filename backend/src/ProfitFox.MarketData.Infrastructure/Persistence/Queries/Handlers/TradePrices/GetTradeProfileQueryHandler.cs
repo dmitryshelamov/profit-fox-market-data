@@ -18,8 +18,8 @@ namespace ProfitFox.MarketData.Infrastructure.Persistence.Queries.Handlers.Trade
 
 /// <summary>
 ///     Reads the profile of the period from its whole days built, its whole hours built and its other minutes, as the footprint reads its
-///     candles, so the profile is the sum of the rows of the footprint of the same period. The minutes the collection did not store yet are
-///     added from memory. The covered share counts the minutes that start in the period and are covered.
+///     candles, so the profile is the sum of the rows of the footprint of the same period. The minutes the collection did not let go yet are
+///     taken from memory, read before storage, and left out of what storage gives. The covered share counts the minutes that start in the period and are covered.
 /// </summary>
 internal sealed class GetTradeProfileQueryHandler(IInstrumentRepository instruments, NpgsqlConnection connection, ILiveTradePrices live)
     : IRequestHandler<GetTradeProfileQuery, TradeProfileInternal>
@@ -31,6 +31,10 @@ internal sealed class GetTradeProfileQueryHandler(IInstrumentRepository instrume
     public async Task<TradeProfileInternal> Handle(GetTradeProfileQuery request, CancellationToken cancellationToken)
     {
         ProfileWindow window = request.Window;
+
+        // Memory first: a minute saved after this is left out of storage and taken from here, so none counts twice or not at all.
+        TradePriceMinute[] unsaved =
+            [.. live.UnsavedMinutes(request.InstrumentId).Where(minute => minute.Time >= window.From && minute.Time < window.To)];
         TradePriceRowDb[] rows =
         [
             .. await connection.QueryAsync<TradePriceRowDb>(
@@ -43,6 +47,7 @@ internal sealed class GetTradeProfileQueryHandler(IInstrumentRepository instrume
                     days: true,
                     hours: true,
                     ProfileWindow.MaxRows,
+                    [.. unsaved.Select(minute => minute.Time)],
                     cancellationToken))
         ];
         var profile = new TradePriceBuckets(window.Step);
@@ -53,7 +58,7 @@ internal sealed class GetTradeProfileQueryHandler(IInstrumentRepository instrume
             profile.Add(row);
         }
 
-        foreach (TradePriceMinute minute in live.UnsavedMinutes(request.InstrumentId).Where(minute => minute.Time >= window.From && minute.Time < window.To))
+        foreach (TradePriceMinute minute in unsaved)
         {
             profile.Add(window.From, minute);
         }
