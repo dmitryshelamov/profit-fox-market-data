@@ -9,6 +9,7 @@ using ProfitFox.MarketData.Application.Contracts.OpenInterest;
 using ProfitFox.MarketData.Application.Ports.Candles;
 using ProfitFox.MarketData.Application.Ports.Feeds;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.TradePrices;
 using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Infrastructure.Exchanges;
 using ProfitFox.MarketData.Infrastructure.Exchanges.TInvest;
@@ -139,6 +140,8 @@ internal static class BackgroundServicesRegistrar
             .Validate(stream => stream.KeepMinutes is >= 2 and <= 60, "TradePriceStream:KeepMinutes must be from 2 to 60.")
             .Validate(stream => stream.LargeTradeMinTurnover > 0, "TradePriceStream:LargeTradeMinTurnover must be above zero.")
             .ValidateOnStart();
+        services.AddSingleton<LiveTradePrices>();
+        services.AddSingleton<ILiveTradePrices>(provider => provider.GetRequiredService<LiveTradePrices>());
         services.AddHostedService<TradePriceStreamBackgroundService>();
 
         services.AddOptions<TradePriceArchiveSettings>()
