@@ -15,7 +15,7 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 /// <summary>
 ///     Reads the daily archives of trades from <c>public.bybit.com</c>: a gzipped CSV a day of an instrument. A file is read as it comes,
 ///     summed by minute or told trade by trade; nothing of it is kept on disk. A file told trade by trade is read through the bandwidth of
-///     the archive, when the app has one.
+///     the archive, when the app has one, and given up when no byte of it comes for a minute.
 /// </summary>
 internal sealed class BybitTradeArchiveClient(
     HttpClient http,
@@ -53,7 +53,7 @@ internal sealed class BybitTradeArchiveClient(
                 return null;
             }
 
-            await using var body = new HeldArchiveStream(await response.Content.ReadAsStreamAsync(cancellationToken), bandwidth);
+            await using var body = new HeldArchiveStream(await response.Content.ReadAsStreamAsync(cancellationToken), bandwidth, time ?? TimeProvider.System);
             await using var unpacked = new GZipStream(body, CompressionMode.Decompress);
             using var reader = new StreamReader(unpacked);
 

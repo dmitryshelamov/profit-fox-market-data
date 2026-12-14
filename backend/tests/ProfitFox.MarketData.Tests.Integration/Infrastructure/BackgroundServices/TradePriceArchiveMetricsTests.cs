@@ -86,7 +86,11 @@ public class TradePriceArchiveMetricsTests
         _service = ActivatorUtilities.CreateInstance<TradePriceArchiveBackgroundService>(_services);
 
         await _service.StartAsync(CancellationToken.None);
-        await _time.NextWaitAsync();
+
+        // The reads of the file wait on the clock as well, for a minute without a byte: the round is over at the idle wait.
+        while (await _time.NextWaitAsync() != TimeSpan.FromSeconds(600))
+        {
+        }
 
         Assert.Multiple(() =>
         {

@@ -2,10 +2,14 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 
 /// <summary>
 ///     The body of a file of the archive of trades read through <see cref="BybitArchiveBandwidth" />, when there is one: every read waits
-///     for the limit and is counted. It counts the bytes read for the caller as well.
+///     for the limit and is counted. It counts the bytes read for the caller as well. A read that gets no byte for <see cref="Idle" />
+///     fails with an <see cref="IOException" />: the timeout of the client ends with the headers of the answer, and a connection that
+///     hangs in the middle of a file would hold its read for good.
 /// </summary>
-internal sealed class HeldArchiveStream(Stream inner, BybitArchiveBandwidth? bandwidth) : Stream
+internal sealed class HeldArchiveStream(Stream inner, BybitArchiveBandwidth? bandwidth, TimeProvider time) : Stream
 {
+    public static readonly TimeSpan Idle = TimeSpan.FromMinutes(1);
+
     public override bool CanRead => true;
 
     public override bool CanSeek => false;
@@ -32,7 +36,19 @@ internal sealed class HeldArchiveStream(Stream inner, BybitArchiveBandwidth? ban
             await bandwidth.WaitAsync(cancellationToken);
         }
 
-        int read = await inner.ReadAsync(buffer, cancellationToken);
+        using var idle = new CancellationTokenSource(Idle, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
+        int read;
+
+        try
+        {
+            read = await inner.ReadAsync(buffer, linked.Token);
+        }
+        catch (OperationCanceledException exception) when (idle.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException($"No byte of the file came for {Idle}.", exception);
+        }
+
         bandwidth?.Count(read);
         Bytes += read;
 
