@@ -8,8 +8,9 @@ namespace ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Reposi
 
 internal static class LargeTradeRepositoryQueries
 {
-    // The orders go as one array per column, so the orders of a second of the whole market are one statement; a stored order is
-    // replaced.
+    // The orders go as one array per column, so the orders of a second of the whole market are one statement. A stored order is
+    // replaced by a larger one, as an order a late fill made whole again; a smaller one, as a late fill of an order forgotten by then
+    // that comes as an order of its own, leaves it as it is.
     private const string SaveSql = """
                                    INSERT INTO large_trades (instrument_id, time, side, price, volume, turnover, fills)
                                    SELECT *
@@ -26,6 +27,7 @@ internal static class LargeTradeRepositoryQueries
                                        volume = EXCLUDED.volume,
                                        turnover = EXCLUDED.turnover,
                                        fills = EXCLUDED.fills
+                                   WHERE EXCLUDED.turnover > large_trades.turnover
                                    """;
 
     public static CommandDefinition Save(IReadOnlyCollection<LargeTrade> trades, IDbTransaction? transaction, CancellationToken cancellationToken)
