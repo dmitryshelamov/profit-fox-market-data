@@ -27,7 +27,8 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     settings are read again and the catalog with them for the instruments listed since. Once the minutes of an hour that ended are
 ///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour; at its start the service
 ///     builds again the ended hours of the day and of the day before, and that day, which a stop may have left unbuilt. The trades are joined into
-///     taker orders as well (<see cref="TakerOrders" />): at every second the orders whose second ended with a turnover of
+///     taker orders as well (<see cref="TakerOrders" />): at every second, apart from the saving of minutes and the building of hours,
+///     which go on beside the seconds, the orders whose second ended with a turnover of
 ///     <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" /> or more are saved, so an order is stored about a second after it
 ///     came; a save that fails goes again at the next second, an order at most KeepMinutes after its time. A batch that fails is saved again with the
 ///     next one, a minute at most <see cref="TradePriceStreamSettings.KeepMinutes" /> after its end; then it is dropped and logged, and
@@ -87,6 +88,9 @@ internal sealed class TradePriceStreamBackgroundService(
 
     private TimeSpan _late;
 
+    // The settings the last minute step read; the seconds take the threshold of the large orders and their keeping from them.
+    private volatile TradePriceStreamSettings _stream = new TradePriceStreamSettings();
+
     // The minutes before this one were closed at the last second.
     private DateTimeOffset _closedBefore;
 
@@ -132,17 +136,17 @@ internal sealed class TradePriceStreamBackgroundService(
         }
     }
 
+    // The instruments are read under the lock, as the catalog changes them under it: a symbol heard or lost while an instrument comes
+    // or goes is watched or lost by one of the two.
     public void Heard(BybitCategory category, IReadOnlyCollection<string> symbols, DateTimeOffset since)
     {
-        IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> instruments = _instruments;
-
         lock (_lock)
         {
             foreach (string symbol in symbols)
             {
                 _heard[(category, symbol)] = since;
 
-                if (instruments.TryGetValue((category, symbol), out Guid instrumentId) && _countedSince.TryGetValue(instrumentId, out DateTimeOffset counted))
+                if (_instruments.TryGetValue((category, symbol), out Guid instrumentId) && _countedSince.TryGetValue(instrumentId, out DateTimeOffset counted))
                 {
                     _coverage.Watch(instrumentId, since > counted ? since : counted);
                 }
@@ -152,15 +156,13 @@ internal sealed class TradePriceStreamBackgroundService(
 
     public void Lost(BybitCategory category, IReadOnlyCollection<string> symbols)
     {
-        IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> instruments = _instruments;
-
         lock (_lock)
         {
             foreach (string symbol in symbols)
             {
                 _heard.Remove((category, symbol));
 
-                if (instruments.TryGetValue((category, symbol), out Guid instrumentId))
+                if (_instruments.TryGetValue((category, symbol), out Guid instrumentId))
                 {
                     _coverage.Lose(instrumentId);
                 }
@@ -189,35 +191,69 @@ internal sealed class TradePriceStreamBackgroundService(
         live.Serve(this);
         await ReadCatalogAsync(stream, stoppingToken);
 
+        _stream = stream;
         DateTimeOffset? last = null;
+        Task minuteStep = Task.CompletedTask;
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            DateTimeOffset second = OrderBookStreamBackgroundService.NextSecond(time.GetUtcNow(), last);
-            await time.DelayUntilAsync(second, stoppingToken);
+            DateTimeOffset second;
+
+            try
+            {
+                second = OrderBookStreamBackgroundService.NextSecond(time.GetUtcNow(), last);
+                await time.DelayUntilAsync(second, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             last = second;
 
             try
             {
-                await SaveLargeAsync(second, stream, stoppingToken);
-
-                if (MinuteRange.StartOfMinute(second - _late) > _closedBefore)
-                {
-                    stream = settings.CurrentOrLastValid(stream, logger);
-
-                    if (await SaveMinutesAsync(second, stream, stoppingToken))
-                    {
-                        await CoverAsync(stoppingToken);
-                        await BuildAsync(stoppingToken);
-                    }
-
-                    await ReadCatalogAsync(stream, stoppingToken);
-                }
+                await SaveLargeAsync(second, _stream, stoppingToken);
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(exception, "The second {Second:O} of the collection of trades by price failed; the next one goes on.", second);
+                logger.LogError(exception, "The large orders of {Second:O} failed; the next second goes on.", second);
             }
+
+            // The minutes are saved and their hours built apart from the seconds, so a build that waits on storage holds no large order
+            // back; the next minute step starts once this one is over.
+            if (minuteStep.IsCompleted && MinuteRange.StartOfMinute(second - _late) > _closedBefore)
+            {
+                minuteStep = MinuteStepAsync(second, stoppingToken);
+            }
+        }
+
+        await minuteStep;
+    }
+
+    // A minute closed: its rows saved, its coverage added, the hours and days that ended built, the settings and the catalog read again.
+    private async Task MinuteStepAsync(DateTimeOffset second, CancellationToken stoppingToken)
+    {
+        try
+        {
+            TradePriceStreamSettings stream = settings.CurrentOrLastValid(_stream, logger);
+            _stream = stream;
+
+            if (await SaveMinutesAsync(second, stream, stoppingToken))
+            {
+                await CoverAsync(second, TimeSpan.FromMinutes(stream.KeepMinutes), stoppingToken);
+                await BuildAsync(stoppingToken);
+            }
+
+            await ReadCatalogAsync(stream, stoppingToken);
+        }
+        catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "The minute step of {Second:O} of the collection of trades by price failed; the next one goes on.", second);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // The service stops.
         }
     }
 
@@ -251,11 +287,10 @@ internal sealed class TradePriceStreamBackgroundService(
     // trades are heard; one no longer collected is not watched.
     private void Collect(Dictionary<(BybitCategory Category, string Symbol), Guid> instruments)
     {
-        _instruments = instruments;
-        DateTimeOffset now = time.GetUtcNow();
-
         lock (_lock)
         {
+            _instruments = instruments;
+            DateTimeOffset now = time.GetUtcNow();
             HashSet<Guid> collected = [.. instruments.Values];
 
             foreach (Guid gone in _countedSince.Keys.Where(instrumentId => !collected.Contains(instrumentId)).ToArray())
@@ -403,9 +438,16 @@ internal sealed class TradePriceStreamBackgroundService(
     }
 
     // The minutes collected whole whose rows are stored, merged, in a scope of their own. An addition that fails is logged and tried
-    // again at the next minute.
-    private async Task CoverAsync(CancellationToken stoppingToken)
+    // again at the next minute, a range at most KeepMinutes after its end; then it is dropped and logged: the archive covers its day.
+    private async Task CoverAsync(DateTimeOffset second, TimeSpan keep, CancellationToken stoppingToken)
     {
+        int stale = _uncovered.RemoveAll(range => range.To + keep < second);
+
+        if (stale > 0)
+        {
+            logger.LogError("{Ranges} ranges of the coverage of trades by price could not be added for {Keep}; they are dropped.", stale, keep);
+        }
+
         if (_uncovered.Count == 0)
         {
             return;
