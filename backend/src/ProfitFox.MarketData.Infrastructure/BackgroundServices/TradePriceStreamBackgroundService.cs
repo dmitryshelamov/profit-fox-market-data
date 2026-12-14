@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
+using ProfitFox.MarketData.Application.Commands.TradePrices.SaveLargeTrades;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments;
 using ProfitFox.MarketData.Application.Ports.Trades;
@@ -22,7 +23,10 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     (<see cref="TradePriceMinutes" />). The service wakes at every whole second of UTC; once <see cref="TradePriceStreamSettings.LateSeconds" />
 ///     have passed after the end of a minute, the minute is closed and saved with the minutes of every other instrument in one batch, the
 ///     settings are read again and the catalog with them for the instruments listed since. Once the minutes of an hour that ended are
-///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour. A batch that fails is saved again with the
+///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour. The trades are joined into
+///     taker orders as well (<see cref="TakerOrders" />): at every second the orders whose second ended with a turnover of
+///     <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" /> or more are saved, so an order is stored about a second after it
+///     came; a save that fails goes again at the next second, an order at most KeepMinutes after its time. A batch that fails is saved again with the
 ///     next one, a minute at most <see cref="TradePriceStreamSettings.KeepMinutes" /> after its end; then it is dropped and logged, and
 ///     its day is left to the archive. A stop of the app loses the minutes not saved yet.
 /// </summary>
@@ -48,6 +52,12 @@ internal sealed class TradePriceStreamBackgroundService(
     // The hours and days that ended and are not built yet, in the order they ended, which only the thread of the service reads.
     private readonly List<BuildTradePricePeriodCommand> _unbuilt = [];
 
+    // The taker orders that go on; the trades come on the threads of the stream, the taking on the thread of the service.
+    private readonly TakerOrders _orders = TakerOrders.Create();
+
+    // The large orders taken and not stored yet, by instrument, time and side, which only the thread of the service reads.
+    private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Time, TradeSide Side), LargeTrade> _unsavedLarge = [];
+
     // The collected instruments by category and symbol, replaced whole at each read of the catalog; none while the collection is off.
     private volatile IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> _instruments =
         new Dictionary<(BybitCategory Category, string Symbol), Guid>();
@@ -69,6 +79,7 @@ internal sealed class TradePriceStreamBackgroundService(
         lock (_lock)
         {
             _minutes.Count(instrumentId, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
+            _orders.Count(instrumentId, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
         }
     }
 
@@ -100,6 +111,8 @@ internal sealed class TradePriceStreamBackgroundService(
 
             try
             {
+                await SaveLargeAsync(second, stream, stoppingToken);
+
                 if (MinuteRange.StartOfMinute(second - _late) > _closedBefore)
                 {
                     stream = settings.CurrentOrLastValid(stream, logger);
@@ -186,6 +199,50 @@ internal sealed class TradePriceStreamBackgroundService(
             logger.LogError(exception, "Saving {Minutes} minutes by price failed; it is tried again at the next minute.", _unsaved.Count);
 
             return false;
+        }
+    }
+
+    // The large orders whose second ended join the ones a save failed for, which are dropped once they are KeepMinutes old, and all of
+    // them are saved in one batch, in a scope of its own. A save that fails is logged and sent again at the next second.
+    private async Task SaveLargeAsync(DateTimeOffset second, TradePriceStreamSettings stream, CancellationToken stoppingToken)
+    {
+        lock (_lock)
+        {
+            foreach (LargeTrade trade in _orders.Take(second, stream.LargeTradeMinTurnover))
+            {
+                _unsavedLarge[(trade.InstrumentId, trade.Time, trade.Side)] = trade;
+            }
+        }
+
+        (Guid InstrumentId, DateTimeOffset Time, TradeSide Side)[] expired =
+            [.. _unsavedLarge.Keys.Where(key => key.Time + TimeSpan.FromMinutes(stream.KeepMinutes) < second)];
+
+        foreach ((Guid InstrumentId, DateTimeOffset Time, TradeSide Side) key in expired)
+        {
+            _unsavedLarge.Remove(key);
+        }
+
+        if (expired.Length > 0)
+        {
+            logger.LogError(
+                "{Trades} large orders could not be saved for {Keep} minutes; they are dropped, and their days are left to the archive.",
+                expired.Length,
+                stream.KeepMinutes);
+        }
+
+        if (_unsavedLarge.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await scopes.SendAsync(new SaveLargeTradesCommand([.. _unsavedLarge.Values]), stoppingToken);
+            _unsavedLarge.Clear();
+        }
+        catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "Saving {Trades} large orders failed; it is tried again at the next second.", _unsavedLarge.Count);
         }
     }
 
