@@ -42,9 +42,14 @@
   - 2026-12-14: красные 13 — `TradePriceStreamBackgroundServiceTests` («Каталог», «Сбор выключен», «База недоступна две
     минуты», минута сохраняется через `LateSeconds`, сброс после `KeepMinutes`, «Неверный порог» и границы `LateSeconds`,
     `KeepMinutes`), `TradePriceMinuteRepositoryTests` (два), `CreateTradePriceMinutesTableMigrationTests`.
-- [ ] 2.4 Миграция `trade_price_minutes` (решение 3: гипертаблица, сжатие после 3 дней, срок 90 дней), репозиторий,
+- [x] 2.4 Миграция `trade_price_minutes` (решение 3: гипертаблица, сжатие после 3 дней, срок 90 дней), репозиторий,
   команда сохранения пачкой, `TradePriceStreamSettings` с проверкой при старте, `TradePriceStreamBackgroundService`.
   Проверка: тесты 2.3 зелёные; `Down` удаляет таблицу.
+  - 2026-12-14: миграция `202612140001_create_trade_price_minutes_table` (гипертаблица, чанк сутки, сжатие после 3 дней,
+    `add_retention_policy` 90 дней), `TradePriceMinuteRepository`, `SaveTradePriceMinutesCommand`, `TradePriceStreamSettings` с
+    проверкой при старте, `TradePriceStreamBackgroundService` (каждую целую секунду; минута — через `LateSeconds`, повтор до
+    `KeepMinutes`, каталог раз в минуту). Тесты 2.3 зелёные, `Down` удаляет таблицу (`CreateTradePriceMinutesTableMigrationTests`).
+    Весь `dotnet test`: 380 из 380 и 907 из 907; формат чистый.
 
 ## 3. Часы и сутки
 

@@ -20,9 +20,9 @@ internal static class BackgroundServicesRegistrar
     /// <summary>
     ///     The background sync of the catalog, the background loading of candles, the stream of closed candles, the filling of buy
     ///     volumes, the collection of tickers, the loading of funding payments, the loading of open interest, the stream of liquidations,
-    ///     the collection of order books and the loading of the long/short ratio and the read of the trading schedule with their
-    ///     settings, and the instruments whose whole history they load; an app with a broken section stops at start rather than never
-    ///     working.
+    ///     the collection of order books, the collection of trades by price and the loading of the long/short ratio and the read of the
+    ///     trading schedule with their settings, and the instruments whose whole history they load; an app with a broken section stops at
+    ///     start rather than never working.
     /// </summary>
     public static void Configure(IConfiguration configuration, IServiceCollection services)
     {
@@ -132,6 +132,14 @@ internal static class BackgroundServicesRegistrar
         services.AddSingleton<ILiveOrderBooks>(provider => provider.GetRequiredService<LiveOrderBooks>());
         services.AddSingleton<IBybitTradeListener>(provider => provider.GetRequiredService<TradeRelay>());
         services.AddHostedService<OrderBookStreamBackgroundService>();
+
+        services.AddOptions<TradePriceStreamSettings>()
+            .Bind(configuration.GetSection(TradePriceStreamSettings.Section))
+            .Validate(stream => stream.LateSeconds is >= 1 and <= 30, "TradePriceStream:LateSeconds must be from 1 to 30.")
+            .Validate(stream => stream.KeepMinutes is >= 2 and <= 60, "TradePriceStream:KeepMinutes must be from 2 to 60.")
+            .Validate(stream => stream.LargeTradeMinTurnover > 0, "TradePriceStream:LargeTradeMinTurnover must be above zero.")
+            .ValidateOnStart();
+        services.AddHostedService<TradePriceStreamBackgroundService>();
 
         services.AddOptions<LongShortRatioSyncSettings>()
             .Bind(configuration.GetSection(LongShortRatioSyncSettings.Section))
