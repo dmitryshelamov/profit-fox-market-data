@@ -70,6 +70,17 @@ public class LargeTradeRepositoryTests
     }
 
     [Test]
+    public async Task An_order_stored_again_smaller_than_it_is_stored_stays_as_it_is()
+    {
+        await _repository.SaveAsync([new LargeTrade(Sol.Id, Time, TradeSide.Buy, price: 50m, volume: 250m, turnover: 12_500m, fills: 2)], CancellationToken.None);
+
+        // A late fill of the order, forgotten by then, comes as an order of its own.
+        await _repository.SaveAsync([new LargeTrade(Sol.Id, Time, TradeSide.Buy, price: 50m, volume: 50m, turnover: 2_500m, fills: 1)], CancellationToken.None);
+
+        Assert.That((await StoredAsync()).Single().Turnover, Is.EqualTo(12_500m));
+    }
+
+    [Test]
     public async Task Orders_of_two_sides_at_one_millisecond_are_stored_apart_to_the_millisecond()
     {
         await _repository.SaveAsync(

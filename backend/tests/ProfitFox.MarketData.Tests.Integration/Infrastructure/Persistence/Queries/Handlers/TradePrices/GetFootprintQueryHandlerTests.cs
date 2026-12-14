@@ -128,6 +128,19 @@ public class GetFootprintQueryHandlerTests
     }
 
     [Test]
+    public async Task A_minute_stored_and_still_in_memory_counts_once()
+    {
+        // The save of 14:31 was stored, and the collection has not let it go yet.
+        var saved = new TradePriceMinute(Sol.Id, Hour.AddMinutes(31), [Bought(price: 58.10m, volume: 2m)]);
+        await _reads.MinuteAsync(Sol, saved.Time, saved.Rows[0]);
+        _reads.Live.UnsavedMinutes(Sol.Id).Returns([saved]);
+
+        FootprintCandleInternal candle = (await ReadAsync(CandleInterval.FifteenMinutes, step: 0.1m)).Single();
+
+        Assert.That(candle.BuyVolume, Is.EqualTo(2m));
+    }
+
+    [Test]
     public async Task An_hour_candle_takes_a_built_hour_from_its_hours_and_an_hour_not_built_from_its_minutes()
     {
         await _reads.MinuteAsync(Sol, Hour.AddHours(-2), Bought(price: 58m, volume: 1m));

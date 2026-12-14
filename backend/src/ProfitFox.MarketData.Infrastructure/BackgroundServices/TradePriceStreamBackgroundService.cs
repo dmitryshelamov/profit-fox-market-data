@@ -83,7 +83,7 @@ internal sealed class TradePriceStreamBackgroundService(
     private volatile IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> _instruments =
         new Dictionary<(BybitCategory Category, string Symbol), Guid>();
 
-    private TradePriceMinutes _minutes = TradePriceMinutes.Create(TimeSpan.Zero);
+    private TradePriceMinutes _minutes = TradePriceMinutes.Create(TimeSpan.Zero, DateTimeOffset.MinValue);
 
     private TimeSpan _late;
 
@@ -173,8 +173,8 @@ internal sealed class TradePriceStreamBackgroundService(
         // Valid here: the app checks the settings when it starts.
         TradePriceStreamSettings stream = settings.CurrentValue;
         _late = TimeSpan.FromSeconds(stream.LateSeconds);
-        _minutes = TradePriceMinutes.Create(_late);
         _closedBefore = MinuteRange.StartOfMinute(time.GetUtcNow() - _late);
+        _minutes = TradePriceMinutes.Create(_late, _closedBefore);
         _coverage = TradePriceCoverage.Create(_closedBefore);
 
         // A stop may have left an hour or a day that ended unbuilt, or a build that failed: the ended hours of today and of the day before

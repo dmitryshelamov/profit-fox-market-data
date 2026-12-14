@@ -9,7 +9,7 @@ public class TradePriceMinutesTests
     [SetUp]
     public void SetUp()
     {
-        _minutes = TradePriceMinutes.Create(TimeSpan.FromSeconds(5));
+        _minutes = TradePriceMinutes.Create(TimeSpan.FromSeconds(5), Minute);
     }
 
     private static readonly Guid Sol = Guid.Parse("0193a1f0-0000-7000-8000-000000000001");
@@ -68,6 +68,19 @@ public class TradePriceMinutesTests
             Assert.That(first.Single().Rows.Single().Price, Is.EqualTo(58.10m));
             Assert.That(second.Single().Time, Is.EqualTo(Minute.AddMinutes(1)));
             Assert.That(second.Single().Rows, Is.EqualTo(new[] { new TradePriceRow(price: 58.20m, buyVolume: 0m, sellVolume: 4m, buyCount: 0, sellCount: 1) }));
+        });
+    }
+
+    [Test]
+    public void A_trade_of_a_minute_before_the_ones_closed_at_the_start_is_not_counted()
+    {
+        // The service starts at 14:05:20: the minute of 14:04 was closed by the run before it.
+        bool counted = _minutes.Count(Sol, Minute.AddSeconds(-10), price: 58.10m, size: 1m, bought: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(counted, Is.False);
+            Assert.That(_minutes.Close(Minute.AddMinutes(1).AddSeconds(5)), Is.Empty);
         });
     }
 

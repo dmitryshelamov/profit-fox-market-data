@@ -105,6 +105,18 @@ public class GetTradeProfileQueryHandlerTests
     }
 
     [Test]
+    public async Task A_minute_stored_and_still_in_memory_counts_once()
+    {
+        var saved = new TradePriceMinute(Sol.Id, Now.AddMinutes(-1), [Bought(price: 58m, volume: 2m)]);
+        await _reads.MinuteAsync(Sol, saved.Time, saved.Rows[0]);
+        _reads.Live.UnsavedMinutes(Sol.Id).Returns([saved]);
+
+        TradeProfileInternal profile = await ReadAsync(Now.AddHours(-1), Now.AddHours(1), step: 1m);
+
+        Assert.That(profile.Rows.Single().BuyVolume, Is.EqualTo(2m));
+    }
+
+    [Test]
     public async Task A_step_that_would_give_more_than_2000_rows_is_refused()
     {
         TradePriceRow[] rows = [.. Enumerable.Range(start: 0, count: 3001).Select(dollar => Bought(price: 90_000m + dollar, volume: 0.01m))];

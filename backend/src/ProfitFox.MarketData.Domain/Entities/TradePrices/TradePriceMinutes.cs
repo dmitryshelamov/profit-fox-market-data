@@ -27,9 +27,10 @@ public sealed class TradePriceMinutes : AggregateRoot
     }
 
     /// <summary>
-    ///     No minute yet; a minute is closed <paramref name="late" /> after its end.
+    ///     No minute yet; a minute is closed <paramref name="late" /> after its end, and the minutes before
+    ///     <paramref name="closedBefore" /> are closed already.
     /// </summary>
-    public static TradePriceMinutes Create(TimeSpan late)
+    public static TradePriceMinutes Create(TimeSpan late, DateTimeOffset closedBefore)
     {
         return new TradePriceMinutes(late);
     }

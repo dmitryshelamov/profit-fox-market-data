@@ -274,6 +274,29 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_large_order_is_saved_within_two_seconds_while_a_build_of_an_hour_waits_on_storage()
+    {
+        var building = new TaskCompletionSource();
+        _sender.Send(Arg.Any<BuildTradePricePeriodCommand>(), Arg.Any<CancellationToken>()).Returns(building.Task);
+
+        try
+        {
+            // The first build waits from 14:05:05 on.
+            await StartAsync();
+            await PassUntilAsync(Minute.AddSeconds(10));
+            Trade(SolLinear, Minute.AddSeconds(10.5), price: 50m, size: 500m, bought: true);
+
+            await PassUntilAsync(Minute.AddSeconds(12));
+
+            Assert.That(_large.Select(trade => trade.Time), Is.EqualTo(new[] { Minute.AddSeconds(10.5) }));
+        }
+        finally
+        {
+            building.SetResult();
+        }
+    }
+
+    [Test]
     public async Task A_minute_is_saved_late_seconds_after_its_end_with_its_rows_by_price()
     {
         await StartAsync();
@@ -348,6 +371,19 @@ public class TradePriceStreamBackgroundServiceTests
                     new BuildTradePricePeriodCommand(TradePricePeriod.Day, yesterday),
                     .. Enumerable.Range(start: 0, count: 15).Select(hour => new BuildTradePricePeriodCommand(TradePricePeriod.Hour, yesterday.AddDays(1).AddHours(hour)))
                 ]));
+    }
+
+    [Test]
+    public async Task A_late_trade_of_a_minute_the_run_before_saved_is_not_saved_again_by_a_start()
+    {
+        // The service starts at 14:05:20; a trade of 14:04 comes late, the minute was saved by the run before.
+        _time.SetUtcNow(Minute.AddSeconds(20));
+        await StartAsync();
+        Trade(SolLinear, Minute.AddSeconds(-10), price: 58.10m, size: 1m, bought: true);
+
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(5));
+
+        Assert.That(_saved.SelectMany(save => save.Minutes), Is.Empty);
     }
 
     [Test]

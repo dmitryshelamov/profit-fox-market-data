@@ -60,7 +60,7 @@ internal sealed class RebuildTradePriceDayCommandHandler(
             }
 
             DateTimeOffset start = Start(day);
-            var minutes = TradePriceMinutes.Create(TimeSpan.Zero);
+            var minutes = TradePriceMinutes.Create(TimeSpan.Zero, start);
             var orders = TakerOrders.Create();
             var large = new Dictionary<(DateTimeOffset Time, TradeSide Side), LargeTrade>();
             DateTimeOffset second = start;
