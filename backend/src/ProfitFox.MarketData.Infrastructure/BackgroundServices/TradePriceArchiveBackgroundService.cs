@@ -20,8 +20,10 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     moves on at the same pace; the large orders are those of <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" />. Every file
 ///     is read through <see cref="BybitArchiveBandwidth" />, held to <see cref="TradePriceArchiveSettings.MegabitsPerSecond" />. Rounds
 ///     follow one another while days are left; then the service waits <see cref="TradePriceArchiveSettings.IdleSeconds" />, by which a
-///     new day may be published. The settings are read again before every round. An archive that is unavailable stops the round until
-///     the idle wait is over.
+///     new day may be published. The settings are read again before every round. A file that cannot be read leaves its day for a later
+///     round and the round goes on; files of three instruments in a row that cannot be read, or an archive that is unavailable, stop the
+///     round until the idle wait is over: one file is a fault of the file, three in a row with no file read between them are a fault of
+///     the archive or of the network, and the other instruments would fail the same way.
 /// </summary>
 internal sealed class TradePriceArchiveBackgroundService(
     IServiceScopeFactory scopes,
@@ -32,6 +34,9 @@ internal sealed class TradePriceArchiveBackgroundService(
     TimeProvider time,
     ILogger<TradePriceArchiveBackgroundService> logger) : BackgroundService
 {
+    // Files of this many instruments in a row that cannot be read tell that the archive itself is unavailable.
+    private const int UnavailableAfter = 3;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Valid here: the app checks the settings when it starts.
@@ -61,6 +66,7 @@ internal sealed class TradePriceArchiveBackgroundService(
         DateOnly from = DateOnly.FromDateTime(now.UtcDateTime).AddDays(-archive.HistoryDays);
         var hasMoreDays = 0;
         var unavailable = 0;
+        var unreadableInARow = 0;
 
         await Parallel.ForEachAsync(
             instruments.Where(instrument =>
@@ -82,6 +88,20 @@ internal sealed class TradePriceArchiveBackgroundService(
                     {
                         Interlocked.Exchange(ref hasMoreDays, value: 1);
                     }
+
+                    if (result == RebuildTradePriceDayResult.Unreadable)
+                    {
+                        metrics.ReadFailed();
+
+                        if (Interlocked.Increment(ref unreadableInARow) >= UnavailableAfter && Interlocked.Exchange(ref unavailable, value: 1) == 0)
+                        {
+                            logger.LogError("Files of {Count} instruments in a row could not be read; the days by price go on after the idle wait.", UnavailableAfter);
+                        }
+
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref unreadableInARow, value: 0);
 
                     if (result == RebuildTradePriceDayResult.Rebuilt)
                     {

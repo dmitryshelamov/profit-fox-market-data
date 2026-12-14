@@ -166,7 +166,8 @@ public class RebuildTradePriceDayCommandHandlerTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(new[] { first, second, third, dayLater },
+            Assert.That(
+                new[] { first, second, third, dayLater },
                 Is.EqualTo(
                     new[]
                     {
@@ -174,7 +175,8 @@ public class RebuildTradePriceDayCommandHandlerTests
                         RebuildTradePriceDayResult.Rebuilt
                     }));
             Assert.That(marked, Is.EqualTo(new[] { "12.12 Rebuilt", "13.12 Unreadable" }));
-            Assert.That(_asked, Is.EqualTo(new[] { Yesterday, Yesterday.AddDays(-1), Yesterday }));
+            // A day later 14.12 is due as well, not published yet: 13.12 is asked again after it.
+            Assert.That(_asked, Is.EqualTo(new[] { Yesterday, Yesterday.AddDays(-1), Yesterday.AddDays(1), Yesterday }));
         });
     }
 

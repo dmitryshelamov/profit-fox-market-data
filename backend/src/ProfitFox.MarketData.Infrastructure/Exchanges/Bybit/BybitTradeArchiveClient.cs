@@ -75,6 +75,10 @@ internal sealed class BybitTradeArchiveClient(HttpClient http, ExchangeRetryExec
         {
             throw new TransientExchangeException($"The archive of trades of {listing.Symbol} of {day:O} cannot be read from Bybit.", exception);
         }
+        catch (Exception exception) when (exception is FormatException or OverflowException)
+        {
+            throw new ExchangeAnswerUnusableException($"The archive of trades of {listing.Symbol} of {day:O} has a line that cannot be read.", exception);
+        }
     }
 
     // The trades of the file summed by the minute they were made in; null when Bybit has no such file. A file that cannot be had or

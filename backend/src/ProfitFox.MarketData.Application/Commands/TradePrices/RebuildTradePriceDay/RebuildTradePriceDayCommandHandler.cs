@@ -17,7 +17,8 @@ namespace ProfitFox.MarketData.Application.Commands.TradePrices.RebuildTradePric
 ///     request or to the day the contract was launched, and reads the first one neither rebuilt nor found without an archive. Its trades
 ///     are summed by the rules of the stream: by minute and price, and joined into taker orders. The day is replaced with them whole. A
 ///     day whose archive is not there yet is left for a later command, an older day goes on meanwhile; two days after its end it has
-///     none, and is marked so: its minutes stay as the stream saved them.
+///     none, and is marked so: its minutes stay as the stream saved them. A day whose file cannot be read, as it breaks on the way or has a
+///     line that is not a trade, is marked so and asked for again a day later; the next command goes on with an older day.
 /// </summary>
 internal sealed class RebuildTradePriceDayCommandHandler(
     IInstrumentRepository instruments,
@@ -29,6 +30,9 @@ internal sealed class RebuildTradePriceDayCommandHandler(
 
     // A day whose archive is still not there this long after it ended has none.
     private static readonly TimeSpan NoArchive = TimeSpan.FromHours(48);
+
+    // A day whose file could not be read is asked for again this long after.
+    private static readonly TimeSpan Unreadable = TimeSpan.FromHours(24);
 
     /// <exception cref="InstrumentNotFoundException">The catalog has no instrument of the id.</exception>
     public async Task<RebuildTradePriceDayResult> Handle(RebuildTradePriceDayCommand request, CancellationToken cancellationToken)
@@ -46,7 +50,7 @@ internal sealed class RebuildTradePriceDayCommandHandler(
         DateOnly oldest = listing.LaunchTime is { } launched && DateOnly.FromDateTime(launched.UtcDateTime) > request.From
             ? DateOnly.FromDateTime(launched.UtcDateTime)
             : request.From;
-        IReadOnlySet<DateOnly> marked = await days.GetMarkedDaysAsync(instrument.Id, oldest, cancellationToken);
+        IReadOnlySet<DateOnly> marked = await days.GetMarkedDaysAsync(instrument.Id, oldest, request.RequestedAt - Unreadable, cancellationToken);
 
         for (DateOnly day = DateOnly.FromDateTime((request.RequestedAt - Published).UtcDateTime).AddDays(-1); day >= oldest; day = day.AddDays(-1))
         {
@@ -61,22 +65,34 @@ internal sealed class RebuildTradePriceDayCommandHandler(
             var large = new Dictionary<(DateTimeOffset Time, TradeSide Side), LargeTrade>();
             DateTimeOffset second = start;
 
-            long? read = await archive.ReadTradesAsync(
-                listing,
-                day,
-                trade =>
-                {
-                    // The orders of the seconds before the trade are whole by now: the file goes by time.
-                    if (trade.Time >= second + TimeSpan.FromSeconds(1))
-                    {
-                        second = trade.Time;
-                        Take(orders, second, request.LargeTradeMinTurnover, large);
-                    }
+            long? read;
 
-                    minutes.Count(instrument.Id, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
-                    orders.Count(instrument.Id, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
-                },
-                cancellationToken);
+            try
+            {
+                read = await archive.ReadTradesAsync(
+                    listing,
+                    day,
+                    trade =>
+                    {
+                        // The orders of the seconds before the trade are whole by now: the file goes by time.
+                        if (trade.Time >= second + TimeSpan.FromSeconds(1))
+                        {
+                            second = trade.Time;
+                            Take(orders, second, request.LargeTradeMinTurnover, large);
+                        }
+
+                        minutes.Count(instrument.Id, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
+                        orders.Count(instrument.Id, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
+                    },
+                    cancellationToken);
+            }
+            catch (Exception exception) when (exception is TransientExchangeException or ExchangeAnswerUnusableException)
+            {
+                // The file of one day is not the archive: the older days go on, and this one is asked for again a day later.
+                await days.MarkAsync(instrument.Id, day, ArchiveDayState.Unreadable, request.RequestedAt, cancellationToken);
+
+                return RebuildTradePriceDayResult.Unreadable;
+            }
 
             if (read is null)
             {
@@ -85,7 +101,7 @@ internal sealed class RebuildTradePriceDayCommandHandler(
                     continue;
                 }
 
-                await days.MarkNoArchiveAsync(instrument.Id, day, request.RequestedAt, cancellationToken);
+                await days.MarkAsync(instrument.Id, day, ArchiveDayState.NoArchive, request.RequestedAt, cancellationToken);
 
                 return RebuildTradePriceDayResult.NoArchive;
             }

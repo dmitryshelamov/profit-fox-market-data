@@ -9,7 +9,13 @@ namespace ProfitFox.MarketData.Infrastructure.Persistence.Postgres.Dapper.Reposi
 
 internal static class TradePriceArchiveRepositoryQueries
 {
-    private const string MarkedSql = "SELECT day FROM trade_price_archive_days WHERE instrument_id = @InstrumentId AND day >= @From::date";
+    // A day whose file could not be read counts as marked until a day after it was checked.
+    private const string MarkedSql = $"""
+                                     SELECT day
+                                     FROM trade_price_archive_days
+                                     WHERE instrument_id = @InstrumentId AND day >= @From::date
+                                         AND (state <> '{nameof(ArchiveDayState.Unreadable)}' OR checked_at >= @UnreadableSince)
+                                     """;
 
     private const string MarkSql = """
                                    INSERT INTO trade_price_archive_days (instrument_id, day, state, checked_at)
@@ -41,9 +47,12 @@ internal static class TradePriceArchiveRepositoryQueries
                                        GROUP BY instrument_id, price;
                                        """;
 
-    public static CommandDefinition Marked(Guid instrumentId, DateOnly from, CancellationToken cancellationToken)
+    public static CommandDefinition Marked(Guid instrumentId, DateOnly from, DateTimeOffset unreadableSince, CancellationToken cancellationToken)
     {
-        return new CommandDefinition(MarkedSql, new { InstrumentId = instrumentId, From = Text(from) }, cancellationToken: cancellationToken);
+        return new CommandDefinition(
+            MarkedSql,
+            new { InstrumentId = instrumentId, From = Text(from), UnreadableSince = unreadableSince.ToUniversalTime() },
+            cancellationToken: cancellationToken);
     }
 
     public static CommandDefinition Mark(

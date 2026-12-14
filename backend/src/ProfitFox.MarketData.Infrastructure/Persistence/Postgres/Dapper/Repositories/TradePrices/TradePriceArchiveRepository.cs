@@ -21,17 +21,21 @@ internal sealed class TradePriceArchiveRepository(
     PostgresTransactionExecutor transactionExecutor,
     ITradePriceCoverageRepository coverage) : ITradePriceArchiveRepository
 {
-    public async Task<IReadOnlySet<DateOnly>> GetMarkedDaysAsync(Guid instrumentId, DateOnly from, CancellationToken cancellationToken)
+    public async Task<IReadOnlySet<DateOnly>> GetMarkedDaysAsync(
+        Guid instrumentId,
+        DateOnly from,
+        DateTimeOffset unreadableSince,
+        CancellationToken cancellationToken)
     {
-        IEnumerable<DateTime> days = await connection.QueryAsync<DateTime>(TradePriceArchiveRepositoryQueries.Marked(instrumentId, from, cancellationToken));
+        IEnumerable<DateTime> days =
+            await connection.QueryAsync<DateTime>(TradePriceArchiveRepositoryQueries.Marked(instrumentId, from, unreadableSince, cancellationToken));
 
         return days.Select(DateOnly.FromDateTime).ToHashSet();
     }
 
-    public async Task MarkNoArchiveAsync(Guid instrumentId, DateOnly day, DateTimeOffset checkedAt, CancellationToken cancellationToken)
+    public async Task MarkAsync(Guid instrumentId, DateOnly day, ArchiveDayState state, DateTimeOffset checkedAt, CancellationToken cancellationToken)
     {
-        await connection.ExecuteAsync(
-            TradePriceArchiveRepositoryQueries.Mark(instrumentId, day, ArchiveDayState.NoArchive, checkedAt, transaction: null, cancellationToken));
+        await connection.ExecuteAsync(TradePriceArchiveRepositoryQueries.Mark(instrumentId, day, state, checkedAt, transaction: null, cancellationToken));
     }
 
     public async Task ReplaceDayAsync(
