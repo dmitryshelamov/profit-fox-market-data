@@ -63,13 +63,13 @@ public static class BybitListedInstrumentGenerator
             LaunchTime);
     }
 
-    public static BybitListedInstrument GenerateSpot(string baseAsset = "BTC", decimal tickSize = 0.01m)
+    public static BybitListedInstrument GenerateSpot(string baseAsset = "BTC", decimal tickSize = 0.01m, string quoteAsset = QuoteAsset)
     {
         return new BybitListedInstrument(
             BybitCategory.Spot,
-            baseAsset + QuoteAsset,
+            baseAsset + quoteAsset,
             baseAsset,
-            QuoteAsset,
+            quoteAsset,
             BybitInstrumentStatus.Trading,
             new InstrumentRules(tickSize, quantityStep: 0.000001m, minQuantity: 0.000001m));
     }
