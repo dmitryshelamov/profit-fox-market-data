@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using ProfitFox.MarketData.Application.Commands.TradePrices.AddTradePriceCoverage;
 using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveLargeTrades;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
@@ -29,6 +30,10 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     came; a save that fails goes again at the next second, an order at most KeepMinutes after its time. A batch that fails is saved again with the
 ///     next one, a minute at most <see cref="TradePriceStreamSettings.KeepMinutes" /> after its end; then it is dropped and logged, and
 ///     its day is left to the archive. A stop of the app loses the minutes not saved yet.
+///     A minute is collected whole when the stream heard the trades of its instrument and the collection counted them from its start until
+///     it was closed (<see cref="TradePriceCoverage" />): the relay tells when the trades of a symbol are heard and lost, and an instrument
+///     the collection starts to count, at its start or once it is listed, is counted from that moment. The minutes collected whole are
+///     added to the coverage once their rows are stored; a minute dropped unsaved takes the ranges up to it with it.
 /// </summary>
 internal sealed class TradePriceStreamBackgroundService(
     IServiceScopeFactory scopes,
@@ -58,6 +63,17 @@ internal sealed class TradePriceStreamBackgroundService(
     // The large orders taken and not stored yet, by instrument, time and side, which only the thread of the service reads.
     private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Time, TradeSide Side), LargeTrade> _unsavedLarge = [];
 
+    // The symbols the stream hears now and since when, and since when each collected instrument is counted; under the lock.
+    private readonly Dictionary<(BybitCategory Category, string Symbol), DateTimeOffset> _heard = [];
+
+    private readonly Dictionary<Guid, DateTimeOffset> _countedSince = [];
+
+    // The closed minutes collected whole whose rows are not stored yet, or whose coverage is not; only the thread of the service reads
+    // them.
+    private readonly List<CoveredMinutes> _uncovered = [];
+
+    private TradePriceCoverage _coverage = TradePriceCoverage.Create(DateTimeOffset.MinValue);
+
     // The collected instruments by category and symbol, replaced whole at each read of the catalog; none while the collection is off.
     private volatile IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> _instruments =
         new Dictionary<(BybitCategory Category, string Symbol), Guid>();
@@ -85,10 +101,38 @@ internal sealed class TradePriceStreamBackgroundService(
 
     public void Heard(BybitCategory category, IReadOnlyCollection<string> symbols, DateTimeOffset since)
     {
+        IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> instruments = _instruments;
+
+        lock (_lock)
+        {
+            foreach (string symbol in symbols)
+            {
+                _heard[(category, symbol)] = since;
+
+                if (instruments.TryGetValue((category, symbol), out Guid instrumentId) && _countedSince.TryGetValue(instrumentId, out DateTimeOffset counted))
+                {
+                    _coverage.Watch(instrumentId, since > counted ? since : counted);
+                }
+            }
+        }
     }
 
     public void Lost(BybitCategory category, IReadOnlyCollection<string> symbols)
     {
+        IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> instruments = _instruments;
+
+        lock (_lock)
+        {
+            foreach (string symbol in symbols)
+            {
+                _heard.Remove((category, symbol));
+
+                if (instruments.TryGetValue((category, symbol), out Guid instrumentId))
+                {
+                    _coverage.Lose(instrumentId);
+                }
+            }
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -98,6 +142,7 @@ internal sealed class TradePriceStreamBackgroundService(
         _late = TimeSpan.FromSeconds(stream.LateSeconds);
         _minutes = TradePriceMinutes.Create(_late);
         _closedBefore = MinuteRange.StartOfMinute(time.GetUtcNow() - _late);
+        _coverage = TradePriceCoverage.Create(_closedBefore);
         trades.Listen(this);
         await ReadCatalogAsync(stream, stoppingToken);
 
@@ -119,6 +164,7 @@ internal sealed class TradePriceStreamBackgroundService(
 
                     if (await SaveMinutesAsync(second, stream, stoppingToken))
                     {
+                        await CoverAsync(stoppingToken);
                         await BuildAsync(stoppingToken);
                     }
 
@@ -138,7 +184,7 @@ internal sealed class TradePriceStreamBackgroundService(
     {
         if (!stream.Bybit.Enabled)
         {
-            _instruments = new Dictionary<(BybitCategory Category, string Symbol), Guid>();
+            Collect(new Dictionary<(BybitCategory Category, string Symbol), Guid>());
 
             return;
         }
@@ -150,11 +196,41 @@ internal sealed class TradePriceStreamBackgroundService(
             return;
         }
 
-        _instruments = instruments
-            .Where(instrument => instrument.DelistedAt is null)
-            .Select(instrument => (instrument.Id, Listing: (BybitListedInstrumentInternal)instrument.Listing))
-            .Where(instrument => IsCollected(instrument.Listing))
-            .ToDictionary(instrument => (instrument.Listing.Category, instrument.Listing.Symbol), instrument => instrument.Id);
+        Collect(
+            instruments
+                .Where(instrument => instrument.DelistedAt is null)
+                .Select(instrument => (instrument.Id, Listing: (BybitListedInstrumentInternal)instrument.Listing))
+                .Where(instrument => IsCollected(instrument.Listing))
+                .ToDictionary(instrument => (instrument.Listing.Category, instrument.Listing.Symbol), instrument => instrument.Id));
+    }
+
+    // The instruments counted from now on: one new to the collection is counted from now, and collected whole from the next minute if its
+    // trades are heard; one no longer collected is not watched.
+    private void Collect(Dictionary<(BybitCategory Category, string Symbol), Guid> instruments)
+    {
+        _instruments = instruments;
+        DateTimeOffset now = time.GetUtcNow();
+
+        lock (_lock)
+        {
+            HashSet<Guid> collected = [.. instruments.Values];
+
+            foreach (Guid gone in _countedSince.Keys.Where(instrumentId => !collected.Contains(instrumentId)).ToArray())
+            {
+                _countedSince.Remove(gone);
+                _coverage.Lose(gone);
+            }
+
+            foreach (((BybitCategory Category, string Symbol) key, Guid instrumentId) in instruments.Where(instrument => !_countedSince.ContainsKey(instrument.Value)))
+            {
+                _countedSince[instrumentId] = now;
+
+                if (_heard.TryGetValue(key, out DateTimeOffset since))
+                {
+                    _coverage.Watch(instrumentId, since > now ? since : now);
+                }
+            }
+        }
     }
 
     private static bool IsCollected(BybitListedInstrumentInternal listing)
@@ -168,15 +244,18 @@ internal sealed class TradePriceStreamBackgroundService(
     // and days that ended with the minutes closed wait to be built. True once no minute waits to be saved.
     private async Task<bool> SaveMinutesAsync(DateTimeOffset second, TradePriceStreamSettings stream, CancellationToken stoppingToken)
     {
+        DateTimeOffset closedBefore = MinuteRange.StartOfMinute(second - _late);
+
         lock (_lock)
         {
             foreach (TradePriceMinute minute in _minutes.Close(second))
             {
                 _unsaved[(minute.InstrumentId, minute.Time)] = minute;
             }
+
+            _uncovered.AddRange(_coverage.Close(closedBefore));
         }
 
-        DateTimeOffset closedBefore = MinuteRange.StartOfMinute(second - _late);
         Ended(_closedBefore, closedBefore);
         _closedBefore = closedBefore;
         DropExpired(second, TimeSpan.FromMinutes(stream.KeepMinutes));
@@ -246,6 +325,28 @@ internal sealed class TradePriceStreamBackgroundService(
         }
     }
 
+    // The minutes collected whole whose rows are stored, merged, in a scope of their own. An addition that fails is logged and tried
+    // again at the next minute.
+    private async Task CoverAsync(CancellationToken stoppingToken)
+    {
+        if (_uncovered.Count == 0)
+        {
+            return;
+        }
+
+        IReadOnlyList<CoveredMinutes> covered = CoveredMinutes.Merge(_uncovered);
+
+        try
+        {
+            await scopes.SendAsync(new AddTradePriceCoverageCommand(covered), stoppingToken);
+            _uncovered.Clear();
+        }
+        catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            logger.LogError(exception, "Adding {Ranges} ranges to the coverage of trades by price failed; it is tried again at the next minute.", covered.Count);
+        }
+    }
+
     // The hours that ended between the two moments, each followed by its day when it is the last hour of one.
     private void Ended(DateTimeOffset from, DateTimeOffset to)
     {
@@ -296,6 +397,10 @@ internal sealed class TradePriceStreamBackgroundService(
         {
             _unsaved.Remove(key);
         }
+
+        // Their minutes are not stored, so no range of their instruments up to them is collected whole.
+        DateTimeOffset end = expired.Max(key => key.Minute) + Minute;
+        _uncovered.RemoveAll(range => range.From < end);
 
         logger.LogError(
             "{Minutes} minutes by price from {First:O} could not be saved for {Keep}; they are dropped, and their days are left to the archive.",

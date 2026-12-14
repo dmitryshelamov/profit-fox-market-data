@@ -239,7 +239,9 @@ public class TradePriceStreamBackgroundServiceTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(saved, Is.EqualTo(new[] { new LargeTrade(SolLinear.Id, Minute.AddSeconds(10.5), TradeSide.Buy, price: 50m, volume: 500m, turnover: 25_000m, fills: 2) }));
+            Assert.That(
+                saved,
+                Is.EqualTo(new[] { new LargeTrade(SolLinear.Id, Minute.AddSeconds(10.5), TradeSide.Buy, price: 50m, volume: 500m, turnover: 25_000m, fills: 2) }));
             Assert.That(
                 _saved.Single().Minutes.Single().Rows,
                 Is.EqualTo(new[] { new TradePriceRow(price: 50m, buyVolume: 500m, sellVolume: 199.8m, buyCount: 2, sellCount: 1) }));

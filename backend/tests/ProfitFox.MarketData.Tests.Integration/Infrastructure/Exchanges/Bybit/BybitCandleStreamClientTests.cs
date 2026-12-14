@@ -315,7 +315,8 @@ public class BybitCandleStreamClientTests
         var events = Channel.CreateUnbounded<string>();
         IBybitTradeListener listener = Substitute.For<IBybitTradeListener>();
         listener.When(trades => trades.Heard(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>()))
-            .Do(call => events.Writer.TryWrite($"heard {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)} {call.Arg<DateTimeOffset>():HH:mm:ss}"));
+            .Do(call => events.Writer.TryWrite(
+                $"heard {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)} {call.Arg<DateTimeOffset>():HH:mm:ss}"));
         listener.When(trades => trades.Lost(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>()))
             .Do(call => events.Writer.TryWrite($"lost {call.Arg<BybitCategory>()} {string.Join(",", call.Arg<IReadOnlyCollection<string>>()!)}"));
         _stream = new BybitCandleStreamClient(_socket, _time, NullLogger<BybitCandleStreamClient>.Instance, listener);

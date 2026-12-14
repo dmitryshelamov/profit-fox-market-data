@@ -38,7 +38,8 @@ public class TradeRelayTests
         Assert.Multiple(() =>
         {
             _collection.Received(1).Heard(BybitCategory.Linear, Arg.Is<IReadOnlyCollection<string>>(symbols => symbols!.SequenceEqual(new[] { "SOLUSDT" })), Time);
-            _collection.Received(1).Heard(BybitCategory.Spot, Arg.Is<IReadOnlyCollection<string>>(symbols => symbols!.SequenceEqual(new[] { "SOLUSDT" })), Time.AddSeconds(5));
+            _collection.Received(1)
+                .Heard(BybitCategory.Spot, Arg.Is<IReadOnlyCollection<string>>(symbols => symbols!.SequenceEqual(new[] { "SOLUSDT" })), Time.AddSeconds(5));
             _collection.Received(2).Heard(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>());
         });
     }

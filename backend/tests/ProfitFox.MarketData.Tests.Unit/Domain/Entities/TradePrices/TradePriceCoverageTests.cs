@@ -61,7 +61,8 @@ public class TradePriceCoverageTests
             Assert.That(ofTheStart, Is.Empty);
             Assert.That(
                 after,
-                Is.EquivalentTo(new[] { new CoveredMinutes(Sol, Hour.AddMinutes(6), Hour.AddMinutes(8)), new CoveredMinutes(Btc, Hour.AddMinutes(6), Hour.AddMinutes(8)) }));
+                Is.EquivalentTo(
+                    new[] { new CoveredMinutes(Sol, Hour.AddMinutes(6), Hour.AddMinutes(8)), new CoveredMinutes(Btc, Hour.AddMinutes(6), Hour.AddMinutes(8)) }));
         });
     }
 

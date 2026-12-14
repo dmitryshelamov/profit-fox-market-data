@@ -87,7 +87,8 @@ public class BuildTradePricePeriodCommandHandlerTests
         [
             .. rows.Select(row => string.Create(
                 CultureInfo.InvariantCulture,
-                $"{(row.InstrumentId == Sol.Id ? "SOL" : "BTC")} {row.Time:yyyy-MM-dd HH:mm} {row.Price:0.####} {row.BuyVolume:0.####} {row.SellVolume:0.####} {row.BuyCount} {row.SellCount}"))
+                $"{(row.InstrumentId == Sol.Id ? "SOL" : "BTC")} {row.Time:yyyy-MM-dd HH:mm} {row.Price:0.####} "
+                + $"{row.BuyVolume:0.####} {row.SellVolume:0.####} {row.BuyCount} {row.SellCount}"))
         ];
     }
 
@@ -135,7 +136,11 @@ public class BuildTradePricePeriodCommandHandlerTests
     public async Task An_hour_is_built_from_its_minutes_a_row_a_price_with_their_sums()
     {
         await SaveAsync(Sol, Hour.AddMinutes(5), Bought(price: 58.10m, volume: 2m));
-        await SaveAsync(Sol, Hour.AddMinutes(40), Bought(price: 58.10m, volume: 1m), new TradePriceRow(price: 58.11m, buyVolume: 0m, sellVolume: 1.5m, buyCount: 0, sellCount: 1));
+        await SaveAsync(
+            Sol,
+            Hour.AddMinutes(40),
+            Bought(price: 58.10m, volume: 1m),
+            new TradePriceRow(price: 58.11m, buyVolume: 0m, sellVolume: 1.5m, buyCount: 0, sellCount: 1));
         await SaveAsync(Sol, Hour.AddMinutes(-1), Bought(price: 58.10m, volume: 7m));
         await SaveAsync(Sol, Hour.AddHours(1), Bought(price: 58.10m, volume: 9m));
 

@@ -24,7 +24,8 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 ///     the minute that goes on is built from them. Bybit pushes one too, but never at the moment the trades were summed, so its volume
 ///     and the bought part would not agree. The built one is told once a second for the symbols that traded in that second. Every trade
 ///     is told to the listener of trades too, with its category, and so is when the trades of the symbols are heard from and when they
-///     are lost, so the walls of the order books and the collection of trades by price count them without a second subscription. CryptoExchange.Net reconnects and subscribes again.
+///     are lost, so the walls of the order books and the collection of trades by price count them without a second subscription.
+///     CryptoExchange.Net reconnects and subscribes again.
 /// </summary>
 internal sealed class BybitCandleStreamClient(
     IBybitSocketClient bybit,
