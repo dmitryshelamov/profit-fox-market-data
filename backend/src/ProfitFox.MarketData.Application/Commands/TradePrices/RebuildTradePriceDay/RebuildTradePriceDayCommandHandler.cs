@@ -74,7 +74,8 @@ internal sealed class RebuildTradePriceDayCommandHandler(
                     day,
                     trade =>
                     {
-                        // The orders of the seconds before the trade are whole by now: the file goes by time.
+                        // The orders of the seconds before the trade are whole by now: the files go by time, as those of linear and spot
+                        // checked on 2026-12-14 do.
                         if (trade.Time >= second + TimeSpan.FromSeconds(1))
                         {
                             second = trade.Time;
@@ -122,6 +123,8 @@ internal sealed class RebuildTradePriceDayCommandHandler(
         return RebuildTradePriceDayResult.NothingLeft;
     }
 
+    // An order taken again is whole again, so it replaces the one taken before; a fill far out of the order of the file, after its order
+    // was forgotten, comes as an order of its own, smaller, and leaves the larger one as it is.
     private static void Take(
         TakerOrders orders,
         DateTimeOffset now,
@@ -130,7 +133,10 @@ internal sealed class RebuildTradePriceDayCommandHandler(
     {
         foreach (LargeTrade trade in orders.Take(now, minTurnover))
         {
-            large[(trade.Time, trade.Side)] = trade;
+            if (!large.TryGetValue((trade.Time, trade.Side), out LargeTrade? taken) || trade.Turnover > taken.Turnover)
+            {
+                large[(trade.Time, trade.Side)] = trade;
+            }
         }
     }
 
