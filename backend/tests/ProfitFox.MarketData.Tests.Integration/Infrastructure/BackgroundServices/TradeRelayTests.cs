@@ -26,6 +26,24 @@ public class TradeRelayTests
     private IBybitTradeListener _collection = null!;
 
     [Test]
+    public void A_collection_that_listens_late_hears_the_symbols_heard_before_and_not_the_ones_lost_since()
+    {
+        var relay = new TradeRelay();
+        relay.Heard(BybitCategory.Linear, ["SOLUSDT", "BTCUSDT"], Time);
+        relay.Lost(BybitCategory.Linear, ["BTCUSDT"]);
+        relay.Heard(BybitCategory.Spot, ["SOLUSDT"], Time.AddSeconds(5));
+
+        relay.Listen(_collection);
+
+        Assert.Multiple(() =>
+        {
+            _collection.Received(1).Heard(BybitCategory.Linear, Arg.Is<IReadOnlyCollection<string>>(symbols => symbols!.SequenceEqual(new[] { "SOLUSDT" })), Time);
+            _collection.Received(1).Heard(BybitCategory.Spot, Arg.Is<IReadOnlyCollection<string>>(symbols => symbols!.SequenceEqual(new[] { "SOLUSDT" })), Time.AddSeconds(5));
+            _collection.Received(2).Heard(Arg.Any<BybitCategory>(), Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<DateTimeOffset>());
+        });
+    }
+
+    [Test]
     public void A_trade_goes_to_the_collection_even_when_the_walls_fail_on_it()
     {
         var linear = new BybitStreamTrade(BybitCategory.Linear, "SOLUSDT", Time, Price: 58.10m, Size: 2m, TakerIsBuyer: true);

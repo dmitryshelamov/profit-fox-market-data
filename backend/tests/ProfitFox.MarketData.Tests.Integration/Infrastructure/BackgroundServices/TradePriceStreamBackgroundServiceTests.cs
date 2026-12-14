@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.Core;
 
+using ProfitFox.MarketData.Application.Commands.TradePrices.AddTradePriceCoverage;
 using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveLargeTrades;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
@@ -36,12 +37,14 @@ public class TradePriceStreamBackgroundServiceTests
         _time = new WatchedTimeProvider(Start);
         _saved = [];
         _large = [];
+        _covered = [];
         _sent = [];
         _sender = Substitute.For<ISender>();
         BybitHas(SolLinear, SolSpot);
         _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
         _sender.Send(Arg.Any<BuildTradePricePeriodCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
         _sender.Send(Arg.Any<SaveLargeTradesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
+        _sender.Send(Arg.Any<AddTradePriceCoverageCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
     }
 
     [TearDown]
@@ -81,6 +84,9 @@ public class TradePriceStreamBackgroundServiceTests
 
     // The large orders saved, and when.
     private List<LargeTrade> _large = null!;
+
+    // The ranges of minutes added to the coverage.
+    private List<CoveredMinutes> _covered = null!;
 
     // The saves of minutes and the builds, in the order they were sent.
     private List<object> _sent = null!;
@@ -135,6 +141,8 @@ public class TradePriceStreamBackgroundServiceTests
         }
     }
 
+    private IBybitTradeListener Listener => _services!.GetRequiredService<IBybitTradeListener>();
+
     private void Trade(Instrument instrument, DateTimeOffset time, decimal price, decimal size, bool bought)
     {
         var listing = (BybitListedInstrument)instrument.Listing;
@@ -153,7 +161,12 @@ public class TradePriceStreamBackgroundServiceTests
             _large.AddRange(large.Trades);
         }
 
-        if (call[0] is not SaveLargeTradesCommand)
+        if (call[0] is AddTradePriceCoverageCommand coverage)
+        {
+            _covered.AddRange(coverage.Covered);
+        }
+
+        if (call[0] is SaveTradePriceMinutesCommand or BuildTradePricePeriodCommand)
         {
             _sent.Add(call[0]!);
         }
@@ -177,6 +190,21 @@ public class TradePriceStreamBackgroundServiceTests
             () => _ = services.GetRequiredService<IOptions<TradePriceStreamSettings>>().Value);
 
         Assert.That(failure!.Message, Does.Contain($"TradePriceStream:{key}"));
+    }
+
+    [Test]
+    public async Task A_broken_connection_leaves_its_minute_not_covered_and_the_minute_after_its_return_covered()
+    {
+        await StartAsync();
+        Listener.Heard(BybitCategory.Linear, ["SOLUSDT"], Start);
+        await PassUntilAsync(Minute.AddSeconds(20));
+        Listener.Lost(BybitCategory.Linear, ["SOLUSDT"]);
+        await PassUntilAsync(Minute.AddSeconds(40));
+        Listener.Heard(BybitCategory.Linear, ["SOLUSDT"], _time.GetUtcNow());
+
+        await PassUntilAsync(Minute.AddMinutes(2).AddSeconds(5));
+
+        Assert.That(CoveredMinutes.Merge(_covered), Is.EqualTo(new[] { new CoveredMinutes(SolLinear.Id, Minute.AddMinutes(1), Minute.AddMinutes(2)) }));
     }
 
     [Test]
@@ -277,6 +305,19 @@ public class TradePriceStreamBackgroundServiceTests
         Assert.That(
             _saved.Single().Minutes.Select(minute => minute.Time),
             Is.EquivalentTo(new[] { Minute, Minute.AddMinutes(1), Minute.AddMinutes(2) }));
+    }
+
+    [Test]
+    public async Task A_start_leaves_its_minute_not_covered_and_the_minutes_after_it_covered()
+    {
+        // The service starts at 14:05:20, and the stream hears SOLUSDT from then on.
+        _time.SetUtcNow(Minute.AddSeconds(20));
+        await StartAsync();
+        Listener.Heard(BybitCategory.Linear, ["SOLUSDT"], _time.GetUtcNow());
+
+        await PassUntilAsync(Minute.AddMinutes(3).AddSeconds(5));
+
+        Assert.That(CoveredMinutes.Merge(_covered), Is.EqualTo(new[] { new CoveredMinutes(SolLinear.Id, Minute.AddMinutes(1), Minute.AddMinutes(3)) }));
     }
 
     [Test]
