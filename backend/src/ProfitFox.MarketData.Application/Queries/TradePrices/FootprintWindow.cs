@@ -18,6 +18,11 @@ public sealed record FootprintWindow
     /// </summary>
     public const int MaxRows = 2000;
 
+    /// <summary>
+    ///     The least step: a smaller one would put a price over the step beyond what a decimal holds, and no tick of an exchange is finer.
+    /// </summary>
+    public const decimal MinStep = 0.0000000001m;
+
     public CandleInterval Interval { get; }
 
     public decimal? Step { get; }
@@ -26,7 +31,7 @@ public sealed record FootprintWindow
 
     public int Limit { get; }
 
-    /// <exception cref="ArgumentException">The interval is the minute, the step is not above zero, or the limit is out of its range.</exception>
+    /// <exception cref="ArgumentException">The interval is the minute, the step is below the least one, or the limit is out of its range.</exception>
     public FootprintWindow(CandleInterval interval, decimal? step, DateTimeOffset? before, int? limit)
     {
         if (interval == CandleInterval.OneMinute)
@@ -34,9 +39,9 @@ public sealed record FootprintWindow
             throw new ArgumentException("The footprint has candles of 5m, 15m, 1h, 4h and 1d.");
         }
 
-        if (step <= 0)
+        if (step < MinStep)
         {
-            throw new ArgumentException("The step must be above zero.");
+            throw new ArgumentException($"The step must be {MinStep} or more.");
         }
 
         if (limit is < 1 or > MaxLimit)

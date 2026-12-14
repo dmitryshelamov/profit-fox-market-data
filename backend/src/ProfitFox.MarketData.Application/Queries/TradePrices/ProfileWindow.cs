@@ -19,7 +19,7 @@ public sealed record ProfileWindow
 
     public decimal Step { get; }
 
-    /// <exception cref="ArgumentException">The period does not end after it starts or is longer than 90 days, or the step is not above zero.</exception>
+    /// <exception cref="ArgumentException">The period does not end after it starts or is longer than 90 days, or the step is below the least one.</exception>
     public ProfileWindow(DateTimeOffset from, DateTimeOffset to, decimal step)
     {
         if (to <= from)
@@ -32,9 +32,9 @@ public sealed record ProfileWindow
             throw new ArgumentException($"The period must not be longer than {MaxDays} days, the days storage keeps.");
         }
 
-        if (step <= 0)
+        if (step < FootprintWindow.MinStep)
         {
-            throw new ArgumentException("The step must be above zero.");
+            throw new ArgumentException($"The step must be {FootprintWindow.MinStep} or more.");
         }
 
         From = from;
