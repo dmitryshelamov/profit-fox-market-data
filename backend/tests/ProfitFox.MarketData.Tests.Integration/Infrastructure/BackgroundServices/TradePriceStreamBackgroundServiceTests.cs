@@ -9,6 +9,7 @@ using NSubstitute;
 using NSubstitute.Core;
 
 using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
+using ProfitFox.MarketData.Application.Commands.TradePrices.SaveLargeTrades;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
 using ProfitFox.MarketData.Application.Ports.Trades;
@@ -34,11 +35,13 @@ public class TradePriceStreamBackgroundServiceTests
     {
         _time = new WatchedTimeProvider(Start);
         _saved = [];
+        _large = [];
         _sent = [];
         _sender = Substitute.For<ISender>();
         BybitHas(SolLinear, SolSpot);
         _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
         _sender.Send(Arg.Any<BuildTradePricePeriodCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
+        _sender.Send(Arg.Any<SaveLargeTradesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
     }
 
     [TearDown]
@@ -76,7 +79,10 @@ public class TradePriceStreamBackgroundServiceTests
     private WatchedTimeProvider _time = null!;
     private List<SaveTradePriceMinutesCommand> _saved = null!;
 
-    // The saves and builds, in the order they were sent.
+    // The large orders saved, and when.
+    private List<LargeTrade> _large = null!;
+
+    // The saves of minutes and the builds, in the order they were sent.
     private List<object> _sent = null!;
     private ISender _sender = null!;
     private ServiceProvider? _services;
@@ -142,7 +148,15 @@ public class TradePriceStreamBackgroundServiceTests
             _saved.Add(save);
         }
 
-        _sent.Add(call[0]!);
+        if (call[0] is SaveLargeTradesCommand large)
+        {
+            _large.AddRange(large.Trades);
+        }
+
+        if (call[0] is not SaveLargeTradesCommand)
+        {
+            _sent.Add(call[0]!);
+        }
 
         return Task.CompletedTask;
     }
@@ -166,14 +180,42 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
-    public async Task A_collection_that_is_off_saves_no_minute()
+    public async Task A_collection_that_is_off_saves_no_minute_and_no_large_order()
     {
         await StartAsync(bybit: false);
 
         Trade(SolLinear, Minute.AddSeconds(10), price: 58.10m, size: 2m, bought: true);
+        Trade(SolLinear, Minute.AddSeconds(10), price: 58.10m, size: 1000m, bought: true);
         await PassUntilAsync(Minute.AddMinutes(2).AddSeconds(5));
 
-        Assert.That(_saved, Is.Empty);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_saved, Is.Empty);
+            Assert.That(_large, Is.Empty);
+        });
+    }
+
+    [Test]
+    public async Task A_large_order_is_saved_within_two_seconds_of_its_coming_and_a_small_one_only_in_its_minute()
+    {
+        await StartAsync();
+        await PassUntilAsync(Minute.AddSeconds(10));
+
+        // Both come at 14:05:10, made at 14:05:10.500: 9 990 and 25 000 USDT.
+        Trade(SolLinear, Minute.AddSeconds(10.5), price: 50m, size: 199.8m, bought: false);
+        Trade(SolLinear, Minute.AddSeconds(10.5), price: 50m, size: 300m, bought: true);
+        Trade(SolLinear, Minute.AddSeconds(10.5), price: 50m, size: 200m, bought: true);
+        await PassUntilAsync(Minute.AddSeconds(12));
+        LargeTrade[] saved = [.. _large];
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(saved, Is.EqualTo(new[] { new LargeTrade(SolLinear.Id, Minute.AddSeconds(10.5), TradeSide.Buy, price: 50m, volume: 500m, turnover: 25_000m, fills: 2) }));
+            Assert.That(
+                _saved.Single().Minutes.Single().Rows,
+                Is.EqualTo(new[] { new TradePriceRow(price: 50m, buyVolume: 500m, sellVolume: 199.8m, buyCount: 2, sellCount: 1) }));
+        });
     }
 
     [Test]
