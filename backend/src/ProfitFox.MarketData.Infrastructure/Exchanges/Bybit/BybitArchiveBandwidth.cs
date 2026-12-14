@@ -5,8 +5,8 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 /// <summary>
 ///     Holds the reading of the archive of trades of Bybit to <see cref="MegabitsPerSecond" /> on average over the last ten seconds,
 ///     whatever number of files is read at a time: a read waits while the bytes of the last ten seconds reach the limit, until enough of
-///     them are older than that. The collection of trades by price sets the limit from its settings before every round. The bytes read go
-///     to the metrics of the archive. Safe from any thread.
+///     them are older than that. The archive of trades by price makes it follow its settings, read at every read. The bytes read go to
+///     the metrics of the archive. Safe from any thread.
 /// </summary>
 internal sealed class BybitArchiveBandwidth(TimeProvider time, TradePriceMetrics? metrics = null)
 {
@@ -19,7 +19,19 @@ internal sealed class BybitArchiveBandwidth(TimeProvider time, TradePriceMetrics
 
     private long _bytes;
 
-    public int MegabitsPerSecond { get; set; } = 20;
+    private int _megabitsPerSecond = 20;
+
+    // Where the limit is read from at every read, once the collection says so.
+    private Func<int>? _follow;
+
+    /// <summary>
+    ///     The limit now: the one the bandwidth follows, or the one set.
+    /// </summary>
+    public int MegabitsPerSecond
+    {
+        get => _follow?.Invoke() ?? _megabitsPerSecond;
+        set => _megabitsPerSecond = value;
+    }
 
     /// <summary>
     ///     Waits until a read keeps the mean speed of the last ten seconds under the limit; at once when it does.
@@ -44,6 +56,15 @@ internal sealed class BybitArchiveBandwidth(TimeProvider time, TradePriceMetrics
         }
 
         metrics?.Read(bytes);
+    }
+
+    /// <summary>
+    ///     From now on the limit is read from <paramref name="megabitsPerSecond" /> at every read, so a change of the settings holds the
+    ///     reads that go on as well.
+    /// </summary>
+    public void Follow(Func<int> megabitsPerSecond)
+    {
+        _follow = megabitsPerSecond;
     }
 
     // How long until the bytes of the last ten seconds are under what the limit lets through ten seconds; zero when they are now.

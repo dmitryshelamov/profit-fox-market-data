@@ -18,7 +18,8 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     (<see cref="TradePriceStreamBackgroundService.IsCollected" />), its newest day not rebuilt yet first,
 ///     <see cref="TradePriceArchiveSettings.Parallelism" /> files at a time, so fresh days come before old history and every instrument
 ///     moves on at the same pace; the large orders are those of <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" />. Every file
-///     is read through <see cref="BybitArchiveBandwidth" />, held to <see cref="TradePriceArchiveSettings.MegabitsPerSecond" />. Rounds
+///     is read through <see cref="BybitArchiveBandwidth" />, held to <see cref="TradePriceArchiveSettings.MegabitsPerSecond" /> as the
+///     settings are at every read, so a change holds the files that are read as well. Rounds
 ///     follow one another while days are left; then the service waits <see cref="TradePriceArchiveSettings.IdleSeconds" />, by which a
 ///     new day may be published. The settings are read again before every round. A file that cannot be read leaves its day for a later
 ///     round and the round goes on; files of three instruments in a row that cannot be read, or an archive that is unavailable, stop the
@@ -43,9 +44,11 @@ internal sealed class TradePriceArchiveBackgroundService(
         TradePriceArchiveSettings archive = settings.CurrentValue;
         TradePriceStreamSettings collection = stream.CurrentValue;
 
+        // The settings keep their last valid values, so the speed of a broken change is the one before it.
+        bandwidth.Follow(() => settings.CurrentValue.MegabitsPerSecond);
+
         while (!stoppingToken.IsCancellationRequested)
         {
-            bandwidth.MegabitsPerSecond = archive.MegabitsPerSecond;
             bool hasMoreDays = archive.Bybit.Enabled && await RebuildRoundAsync(archive, collection.LargeTradeMinTurnover, stoppingToken);
 
             if (!hasMoreDays)

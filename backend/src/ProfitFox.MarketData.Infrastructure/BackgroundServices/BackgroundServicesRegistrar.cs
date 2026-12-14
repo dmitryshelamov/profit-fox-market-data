@@ -152,6 +152,9 @@ internal static class BackgroundServicesRegistrar
             .Validate(archive => archive.Parallelism is >= 1 and <= 8, "TradePriceArchive:Parallelism must be from 1 to 8.")
             .Validate(archive => archive.IdleSeconds > 0, "TradePriceArchive:IdleSeconds must be above zero.")
             .ValidateOnStart();
+
+        // The bandwidth of the archive reads the speed at every read, so one broken after the start keeps its last valid settings.
+        LastValidOptionsMonitor<TradePriceArchiveSettings>.Register(services);
         services.AddHostedService<TradePriceArchiveBackgroundService>();
 
         services.AddOptions<LongShortRatioSyncSettings>()
