@@ -391,7 +391,9 @@ public class TradePriceStreamBackgroundServiceTests
         {
             Assert.That(CoveredMinutes.Merge(_covered).Single().From, Is.GreaterThan(Minute));
             Assert.That(
-                _services!.GetFakeLogCollector().GetSnapshot().Count(log => log.Level == LogLevel.Error && log.Message.Contains("coverage") && log.Message.Contains("dropped")),
+                _services!.GetFakeLogCollector()
+                    .GetSnapshot()
+                    .Count(log => log.Level == LogLevel.Error && log.Message.Contains("coverage") && log.Message.Contains("dropped")),
                 Is.GreaterThan(0));
         });
     }
