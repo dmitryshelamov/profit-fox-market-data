@@ -26,6 +26,7 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 internal sealed class TradePriceArchiveBackgroundService(
     IServiceScopeFactory scopes,
     BybitArchiveBandwidth bandwidth,
+    TradePriceMetrics metrics,
     IOptionsMonitor<TradePriceArchiveSettings> settings,
     IOptionsMonitor<TradePriceStreamSettings> stream,
     TimeProvider time,
@@ -81,9 +82,20 @@ internal sealed class TradePriceArchiveBackgroundService(
                     {
                         Interlocked.Exchange(ref hasMoreDays, value: 1);
                     }
+
+                    if (result == RebuildTradePriceDayResult.Rebuilt)
+                    {
+                        metrics.Rebuilt();
+                    }
+                    else if (result == RebuildTradePriceDayResult.NoArchive)
+                    {
+                        metrics.NoArchive();
+                    }
                 }
                 catch (TransientExchangeException exception) when (!token.IsCancellationRequested)
                 {
+                    metrics.ReadFailed();
+
                     if (Interlocked.Exchange(ref unavailable, value: 1) == 0)
                     {
                         logger.LogError(exception, "The archive of trades of Bybit is unavailable; the days by price go on after the idle wait.");
@@ -91,6 +103,7 @@ internal sealed class TradePriceArchiveBackgroundService(
                 }
                 catch (Exception exception) when (!token.IsCancellationRequested)
                 {
+                    metrics.ReadFailed();
                     logger.LogError(exception, "Rebuilding a day by price of instrument {InstrumentId} from the archive failed.", instrument.Id);
                 }
             });

@@ -162,9 +162,15 @@
 
 ## 8. Метрики
 
-- [ ] 8.1 Красные тесты и код: `Meter` `ProfitFox.TradePrice` с приборами требований «Метрики сбора сделок по ценам»
+- [x] 8.1 Красные тесты и код: `Meter` `ProfitFox.TradePrice` с приборами требований «Метрики сбора сделок по ценам»
   и «Метрики архива сделок», подключение в `MetricsRegistrar`. Проверка: сценарии «Запись не удалась» и «Файл
   прочитан» зелёные.
+  - 2026-12-14: `TradePriceMetrics` (`ProfitFox.TradePrice`): сбор — `profitfox.tradeprice.trades`, `minutes.saved`, `rows.saved`,
+    `large.saved`, `save.failures`, `minute.delay` (гистограмма, с); архив — `archive.days`, `archive.bytes` (считает
+    `BybitArchiveBandwidth`), `archive.missing`, `archive.errors`; подключён в `MetricsRegistrar`. Красные тесты — коммит 1809e46;
+    зелёные: «Запись не удалась» (`A_save_that_fails_is_counted_in_the_metrics`), «Файл прочитан»
+    (`TradePriceArchiveMetricsTests`: служба, команда, клиент по HTTP и база — день +1, байты = размер ответа) и тест остальных
+    приборов сбора. Весь `dotnet test`: 390 из 390 и 1001 из 1001; формат чистый.
 
 ## 9. Выкатка (по слову владельца)
 

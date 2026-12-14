@@ -120,7 +120,8 @@ public class TradePriceReadTimeTests
         TimeSpan profile = await TimeAsync(new GetTradeProfileQuery(instrument.Id, new ProfileWindow(end.AddDays(-1), end, step)));
 
         await TestContext.Out.WriteLineAsync(
-            $"{symbol}: footprint 15m x 100 {footprint15M.TotalMilliseconds:0} ms, 1h x 100 {footprint1H.TotalMilliseconds:0} ms, profile of a day {profile.TotalMilliseconds:0} ms");
+            $"{symbol}: footprint 15m x 100 {footprint15M.TotalMilliseconds:0} ms, 1h x 100 {footprint1H.TotalMilliseconds:0} ms, "
+            + $"profile of a day {profile.TotalMilliseconds:0} ms");
         Assert.That(new[] { footprint15M, footprint1H, profile }, Has.All.LessThan(TimeSpan.FromSeconds(10)));
     }
 }

@@ -42,6 +42,7 @@ internal sealed class TradePriceStreamBackgroundService(
     TradeRelay trades,
     IOptionsMonitor<TradePriceStreamSettings> settings,
     LiveTradePrices live,
+    TradePriceMetrics metrics,
     TimeProvider time,
     ILogger<TradePriceStreamBackgroundService> logger) : BackgroundService, IBybitTradeListener, ILiveTradePrices
 {
@@ -100,6 +101,8 @@ internal sealed class TradePriceStreamBackgroundService(
             _minutes.Count(instrumentId, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
             _orders.Count(instrumentId, trade.Time, trade.Price, trade.Size, trade.TakerIsBuyer);
         }
+
+        metrics.Traded();
     }
 
     public IReadOnlyList<TradePriceMinute> UnsavedMinutes(Guid instrumentId)
@@ -305,6 +308,7 @@ internal sealed class TradePriceStreamBackgroundService(
         {
             await scopes.SendAsync(new SaveTradePriceMinutesCommand(unsaved), stoppingToken);
             logger.LogDebug("Saved {Minutes} minutes by price of Bybit.", unsaved.Length);
+            metrics.Saved(unsaved, time.GetUtcNow());
 
             lock (_lock)
             {
@@ -316,6 +320,7 @@ internal sealed class TradePriceStreamBackgroundService(
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
             logger.LogError(exception, "Saving {Minutes} minutes by price failed; it is tried again at the next minute.", unsaved.Length);
+            metrics.SaveFailed();
 
             return false;
         }
@@ -361,6 +366,7 @@ internal sealed class TradePriceStreamBackgroundService(
         try
         {
             await scopes.SendAsync(new SaveLargeTradesCommand(unsaved), stoppingToken);
+            metrics.SavedLarge(unsaved.Length);
 
             // Only the orders sent: one a late fill changed meanwhile is sent again.
             lock (_lock)
@@ -377,6 +383,7 @@ internal sealed class TradePriceStreamBackgroundService(
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
             logger.LogError(exception, "Saving {Trades} large orders failed; it is tried again at the next second.", unsaved.Length);
+            metrics.SaveFailed();
         }
     }
 

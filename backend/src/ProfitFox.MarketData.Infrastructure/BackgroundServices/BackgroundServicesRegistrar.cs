@@ -140,6 +140,7 @@ internal static class BackgroundServicesRegistrar
             .Validate(stream => stream.KeepMinutes is >= 2 and <= 60, "TradePriceStream:KeepMinutes must be from 2 to 60.")
             .Validate(stream => stream.LargeTradeMinTurnover > 0, "TradePriceStream:LargeTradeMinTurnover must be above zero.")
             .ValidateOnStart();
+        services.AddSingleton<TradePriceMetrics>();
         services.AddSingleton<LiveTradePrices>();
         services.AddSingleton<ILiveTradePrices>(provider => provider.GetRequiredService<LiveTradePrices>());
         services.AddHostedService<TradePriceStreamBackgroundService>();

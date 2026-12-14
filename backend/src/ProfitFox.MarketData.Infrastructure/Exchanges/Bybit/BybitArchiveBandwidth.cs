@@ -1,12 +1,14 @@
+using ProfitFox.MarketData.Infrastructure.BackgroundServices;
+
 namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 
 /// <summary>
 ///     Holds the reading of the archive of trades of Bybit to <see cref="MegabitsPerSecond" /> on average over the last ten seconds,
 ///     whatever number of files is read at a time: a read waits while the bytes of the last ten seconds reach the limit, until enough of
-///     them are older than that. The collection of trades by price sets the limit from its settings before every round. Safe from any
-///     thread.
+///     them are older than that. The collection of trades by price sets the limit from its settings before every round. The bytes read go
+///     to the metrics of the archive. Safe from any thread.
 /// </summary>
-internal sealed class BybitArchiveBandwidth(TimeProvider time)
+internal sealed class BybitArchiveBandwidth(TimeProvider time, TradePriceMetrics? metrics = null)
 {
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
 
@@ -40,6 +42,8 @@ internal sealed class BybitArchiveBandwidth(TimeProvider time)
             _reads.Enqueue((time.GetUtcNow(), bytes));
             _bytes += bytes;
         }
+
+        metrics?.Read(bytes);
     }
 
     // How long until the bytes of the last ten seconds are under what the limit lets through ten seconds; zero when they are now.
