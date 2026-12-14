@@ -32,6 +32,11 @@ internal sealed class BybitTradeArchiveClient(HttpClient http, ExchangeRetryExec
         return retry.ExecuteAsync(token => SumAsync(listing, day, token), cancellationToken);
     }
 
+    public Task<long?> ReadTradesAsync(BybitListedInstrument listing, DateOnly day, Action<BybitArchiveTrade> traded, CancellationToken cancellationToken)
+    {
+        return Task.FromResult<long?>(null);
+    }
+
     // The trades of the file summed by the minute they were made in; null when Bybit has no such file. A file that cannot be had or
     // breaks on the way is a transient failure: it is read again from the start. A file laid out in a way not known is not: reading it
     // again would not help.

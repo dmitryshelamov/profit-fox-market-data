@@ -1,0 +1,178 @@
+using MediatR;
+
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+using NSubstitute;
+
+using ProfitFox.MarketData.Application.Commands.TradePrices.RebuildTradePriceDay;
+using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
+using ProfitFox.MarketData.Application.Queries.Instruments;
+using ProfitFox.MarketData.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Infrastructure;
+using ProfitFox.MarketData.Infrastructure.BackgroundServices;
+using ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
+using ProfitFox.MarketData.Tests.Integration.Time;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
+using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
+
+namespace ProfitFox.MarketData.Tests.Integration.Infrastructure.BackgroundServices;
+
+[TestFixture]
+public class TradePriceArchiveBackgroundServiceTests
+{
+    [SetUp]
+    public void SetUp()
+    {
+        _time = new WatchedTimeProvider(Now);
+        _sent = [];
+        _sender = Substitute.For<ISender>();
+        _sender.Send(new GetInstrumentsQuery(Exchange.Bybit), Arg.Any<CancellationToken>())
+            .Returns([.. new[] { SolLinear, SolSpot, SolUsdcSpot }.Select(instrument => instrument.ToInternal())]);
+        _sender.Send(Arg.Any<RebuildTradePriceDayCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var command = (RebuildTradePriceDayCommand)call[0]!;
+
+                lock (_sent)
+                {
+                    _sent.Add(command);
+
+                    // Each instrument has one day to read: its first command rebuilds it, the next finds nothing left.
+                    return _sent.Count(sent => sent.InstrumentId == command.InstrumentId) == 1
+                        ? RebuildTradePriceDayResult.Rebuilt
+                        : RebuildTradePriceDayResult.NothingLeft;
+                }
+            });
+    }
+
+    [TearDown]
+    public async Task TearDown()
+    {
+        if (_service is not null)
+        {
+            await _service.StopAsync(CancellationToken.None);
+            _service.Dispose();
+        }
+
+        if (_services is not null)
+        {
+            await _services.DisposeAsync();
+        }
+    }
+
+    private static readonly DateTimeOffset Now = new DateTimeOffset(year: 2026, month: 12, day: 14, hour: 3, minute: 0, second: 0, TimeSpan.Zero);
+
+    private static readonly TimeSpan Idle = TimeSpan.FromSeconds(600);
+
+    private static readonly Instrument SolLinear = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("SOL"));
+
+    private static readonly Instrument SolSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("SOL"));
+
+    private static readonly Instrument SolUsdcSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("SOL", quoteAsset: "USDC"));
+
+    private WatchedTimeProvider _time = null!;
+    private List<RebuildTradePriceDayCommand> _sent = null!;
+    private ISender _sender = null!;
+    private IConfigurationRoot _configuration = null!;
+    private ServiceProvider? _services;
+    private TradePriceArchiveBackgroundService? _service;
+
+    // The settings as the app binds them; the sender is the last ISender registered, so it wins over the one of MediatR. Returns once
+    // the service waits after its rounds.
+    private async Task StartAsync(bool bybit = true)
+    {
+        _configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["TradePriceArchive:Bybit:Enabled"] = bybit.ToString(),
+                    ["TradePriceArchive:MegabitsPerSecond"] = "20",
+                    ["TradePriceStream:LargeTradeMinTurnover"] = "25000"
+                })
+            .Build();
+        _services = Services(_configuration);
+        _service = ActivatorUtilities.CreateInstance<TradePriceArchiveBackgroundService>(_services);
+
+        await _service.StartAsync(CancellationToken.None);
+        Assert.That(await _time.NextWaitAsync(), Is.EqualTo(Idle));
+    }
+
+    private ServiceProvider Services(IConfiguration configuration)
+    {
+        return new ServiceCollection()
+            .AddFakeLogging()
+            .AddMetrics()
+            .AddInfrastructure(configuration)
+            .AddSingleton(_sender)
+            .AddSingleton<TimeProvider>(_time)
+            .BuildServiceProvider();
+    }
+
+    [TestCase("HistoryDays", "0")]
+    [TestCase("HistoryDays", "120")]
+    [TestCase("MegabitsPerSecond", "0")]
+    [TestCase("MegabitsPerSecond", "81")]
+    [TestCase("Parallelism", "0")]
+    [TestCase("Parallelism", "9")]
+    public void A_setting_out_of_its_range_stops_the_app_with_a_message_that_names_it(string key, string value)
+    {
+        IConfigurationRoot configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { [$"TradePriceArchive:{key}"] = value })
+            .Build();
+        using ServiceProvider services = Services(configuration);
+
+        OptionsValidationException? failure = Assert.Throws<OptionsValidationException>(
+            () => _ = services.GetRequiredService<IOptions<TradePriceArchiveSettings>>().Value);
+
+        Assert.That(failure!.Message, Does.Contain($"TradePriceArchive:{key}"));
+    }
+
+    [Test]
+    public async Task An_archive_that_is_off_reads_nothing()
+    {
+        await StartAsync(bybit: false);
+
+        Assert.That(_sent, Is.Empty);
+    }
+
+    [Test]
+    public async Task Rounds_send_a_command_for_every_collected_instrument_until_none_is_left_and_then_wait()
+    {
+        await StartAsync();
+
+        var from = new DateOnly(year: 2026, month: 9, day: 15);
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                _sent.Where(sent => sent.InstrumentId == SolLinear.Id),
+                Is.EqualTo(
+                    new[]
+                    {
+                        new RebuildTradePriceDayCommand(SolLinear.Id, from, Now, LargeTradeMinTurnover: 25_000m),
+                        new RebuildTradePriceDayCommand(SolLinear.Id, from, Now, LargeTradeMinTurnover: 25_000m)
+                    }));
+            Assert.That(_sent.Select(sent => sent.InstrumentId).Distinct(), Is.EquivalentTo(new[] { SolLinear.Id, SolSpot.Id }));
+        });
+    }
+
+    [Test]
+    public async Task The_speed_of_the_settings_holds_the_archive_and_a_change_of_it_applies_from_the_next_round()
+    {
+        await StartAsync();
+        int atStart = _services!.GetRequiredService<BybitArchiveBandwidth>().MegabitsPerSecond;
+
+        _configuration["TradePriceArchive:MegabitsPerSecond"] = "40";
+        _configuration.Reload();
+        _time.Advance(Idle);
+        await _time.NextWaitAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(atStart, Is.EqualTo(20));
+            Assert.That(_services!.GetRequiredService<BybitArchiveBandwidth>().MegabitsPerSecond, Is.EqualTo(40));
+        });
+    }
+}
