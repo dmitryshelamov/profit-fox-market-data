@@ -339,6 +339,26 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_range_of_coverage_whose_addition_fails_longer_than_keep_minutes_is_dropped_and_logged()
+    {
+        _sender.Send(Arg.Any<AddTradePriceCoverageCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call => _time.GetUtcNow() < Minute.AddMinutes(13) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Saved(call));
+        await StartAsync();
+        Listener.Heard(BybitCategory.Linear, ["SOLUSDT"], Start);
+
+        // The minute of 14:05 is covered from 14:06:05 on; at 14:18:05 its addition has failed for more than ten minutes.
+        await PassUntilAsync(Minute.AddMinutes(13).AddSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(CoveredMinutes.Merge(_covered).Single().From, Is.GreaterThan(Minute));
+            Assert.That(
+                _services!.GetFakeLogCollector().GetSnapshot().Count(log => log.Level == LogLevel.Error && log.Message.Contains("coverage") && log.Message.Contains("dropped")),
+                Is.GreaterThan(0));
+        });
+    }
+
+    [Test]
     public async Task A_save_that_fails_is_counted_in_the_metrics()
     {
         _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>())
