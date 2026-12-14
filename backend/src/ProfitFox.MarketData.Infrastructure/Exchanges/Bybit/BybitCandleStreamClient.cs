@@ -24,7 +24,8 @@ namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 ///     the minute that goes on is built from them. Bybit pushes one too, but never at the moment the trades were summed, so its volume
 ///     and the bought part would not agree. The built one is told once a second for the symbols that traded in that second. Every trade
 ///     is told to the listener of trades too, with its category, and so is when the trades of the symbols are heard from and when they
-///     are lost, so the walls of the order books and the collection of trades by price count them without a second subscription.
+///     are lost (a break of the connection, or the end of the subscription), so the walls of the order books and the collection of trades
+///     by price count them without a second subscription.
 ///     CryptoExchange.Net reconnects and subscribes again.
 /// </summary>
 internal sealed class BybitCandleStreamClient(
@@ -46,7 +47,9 @@ internal sealed class BybitCandleStreamClient(
         CancellationToken cancellationToken)
     {
         var trades = new BybitMinuteTrades();
-        var subscription = new Subscription(time.CreateTimer(_ => TellForming(category, trades, forming), state: null, FormingPeriod, FormingPeriod));
+        var subscription = new Subscription(
+            time.CreateTimer(_ => TellForming(category, trades, forming), state: null, FormingPeriod, FormingPeriod),
+            batch => Lose(category, batch));
 
         try
         {
@@ -58,6 +61,7 @@ internal sealed class BybitCandleStreamClient(
                 // and from the moment the connection is back after a break.
                 UpdateSubscription ofTrades = Subscribed(category, await SubscribeToTradesAsync(category, batch, trades, closed));
                 Watch(category, batch, trades);
+                subscription.Heard(batch);
                 ofTrades.ConnectionLost += () => Lose(category, batch);
                 ofTrades.ConnectionRestored += _ => Watch(category, batch, trades);
                 subscription.Add(ofTrades);
@@ -245,19 +249,32 @@ internal sealed class BybitCandleStreamClient(
         return new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc));
     }
 
-    private sealed class Subscription(ITimer formingTimer) : IAsyncDisposable
+    // Closing a subscription raises no event of a lost connection, so the symbols whose trades it heard are told lost when it closes.
+    private sealed class Subscription(ITimer formingTimer, Action<string[]> lose) : IAsyncDisposable
     {
         private readonly List<UpdateSubscription> _subscriptions = [];
+
+        private readonly List<string[]> _heard = [];
 
         public async ValueTask DisposeAsync()
         {
             await formingTimer.DisposeAsync();
             await Task.WhenAll(_subscriptions.Select(subscription => subscription.CloseAsync()));
+
+            foreach (string[] batch in _heard)
+            {
+                lose(batch);
+            }
         }
 
         public void Add(UpdateSubscription subscription)
         {
             _subscriptions.Add(subscription);
+        }
+
+        public void Heard(string[] batch)
+        {
+            _heard.Add(batch);
         }
     }
 }
