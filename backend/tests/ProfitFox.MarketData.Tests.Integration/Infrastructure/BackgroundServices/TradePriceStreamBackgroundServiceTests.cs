@@ -2,6 +2,7 @@ using MediatR;
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -25,6 +26,8 @@ using ProfitFox.MarketData.Infrastructure.BackgroundServices;
 using ProfitFox.MarketData.Tests.Integration.Time;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instruments;
+
+using IMeterFactory = System.Diagnostics.Metrics.IMeterFactory;
 
 namespace ProfitFox.MarketData.Tests.Integration.Infrastructure.BackgroundServices;
 
@@ -142,6 +145,16 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     private IBybitTradeListener Listener => _services!.GetRequiredService<IBybitTradeListener>();
+
+    private MetricCollector<T> Collect<T>(string name) where T : struct
+    {
+        return new MetricCollector<T>(_services!.GetRequiredService<IMeterFactory>(), TradePriceMetrics.MeterName, name);
+    }
+
+    private static long Sum(MetricCollector<long> counter)
+    {
+        return counter.GetMeasurementSnapshot().Sum(measurement => measurement.Value);
+    }
 
     private void Trade(Instrument instrument, DateTimeOffset time, decimal price, decimal size, bool bought)
     {
@@ -291,22 +304,17 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
-    public async Task Minutes_whose_saves_fail_for_two_minutes_are_all_saved_together_after_that()
+    public async Task A_save_that_fails_is_counted_in_the_metrics()
     {
         _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>())
-            .Returns(call => _time.GetUtcNow() < Minute.AddMinutes(3) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Saved(call));
+            .Returns(call => _time.GetUtcNow() < Minute.AddMinutes(2) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Saved(call));
         await StartAsync();
+        using MetricCollector<long> failures = Collect<long>("profitfox.tradeprice.save.failures");
         Trade(SolLinear, Minute.AddSeconds(10), price: 58.10m, size: 2m, bought: true);
-        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(10));
-        Trade(SolLinear, Minute.AddMinutes(1).AddSeconds(10), price: 58.20m, size: 1m, bought: false);
-        await PassUntilAsync(Minute.AddMinutes(2).AddSeconds(10));
-        Trade(SolLinear, Minute.AddMinutes(2).AddSeconds(10), price: 58.30m, size: 3m, bought: true);
 
-        await PassUntilAsync(Minute.AddMinutes(3).AddSeconds(5));
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(5));
 
-        Assert.That(
-            _saved.Single().Minutes.Select(minute => minute.Time),
-            Is.EquivalentTo(new[] { Minute, Minute.AddMinutes(1), Minute.AddMinutes(2) }));
+        Assert.That(Sum(failures), Is.EqualTo(1));
     }
 
     [Test]
@@ -372,6 +380,25 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task Minutes_whose_saves_fail_for_two_minutes_are_all_saved_together_after_that()
+    {
+        _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call => _time.GetUtcNow() < Minute.AddMinutes(3) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Saved(call));
+        await StartAsync();
+        Trade(SolLinear, Minute.AddSeconds(10), price: 58.10m, size: 2m, bought: true);
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(10));
+        Trade(SolLinear, Minute.AddMinutes(1).AddSeconds(10), price: 58.20m, size: 1m, bought: false);
+        await PassUntilAsync(Minute.AddMinutes(2).AddSeconds(10));
+        Trade(SolLinear, Minute.AddMinutes(2).AddSeconds(10), price: 58.30m, size: 3m, bought: true);
+
+        await PassUntilAsync(Minute.AddMinutes(3).AddSeconds(5));
+
+        Assert.That(
+            _saved.Single().Minutes.Select(minute => minute.Time),
+            Is.EquivalentTo(new[] { Minute, Minute.AddMinutes(1), Minute.AddMinutes(2) }));
+    }
+
+    [Test]
     public async Task Only_the_listed_perpetual_contracts_and_spot_pairs_quoted_in_USDT_are_collected()
     {
         BybitHas(SolLinear, SolSpot, SolUsdcSpot, SolPerp, SolFutures);
@@ -385,5 +412,30 @@ public class TradePriceStreamBackgroundServiceTests
         await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(5));
 
         Assert.That(_saved.Single().Minutes.Select(minute => minute.InstrumentId), Is.EquivalentTo(new[] { SolLinear.Id, SolSpot.Id }));
+    }
+
+    [Test]
+    public async Task The_trades_counted_the_minutes_and_rows_saved_the_large_orders_and_how_late_a_minute_is_saved_are_in_the_metrics()
+    {
+        await StartAsync();
+        using MetricCollector<long> trades = Collect<long>("profitfox.tradeprice.trades");
+        using MetricCollector<long> minutes = Collect<long>("profitfox.tradeprice.minutes.saved");
+        using MetricCollector<long> rows = Collect<long>("profitfox.tradeprice.rows.saved");
+        using MetricCollector<long> large = Collect<long>("profitfox.tradeprice.large.saved");
+        using MetricCollector<double> delay = Collect<double>("profitfox.tradeprice.minute.delay");
+        Trade(SolLinear, Minute.AddSeconds(10), price: 58.10m, size: 2m, bought: true);
+        Trade(SolLinear, Minute.AddSeconds(10), price: 58.20m, size: 1000m, bought: true);
+        Trade(SolSpot, Minute.AddSeconds(20), price: 58.10m, size: 1m, bought: false);
+
+        await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Sum(trades), Is.EqualTo(3));
+            Assert.That(Sum(minutes), Is.EqualTo(2));
+            Assert.That(Sum(rows), Is.EqualTo(3));
+            Assert.That(Sum(large), Is.EqualTo(1));
+            Assert.That(delay.GetMeasurementSnapshot().Select(measurement => measurement.Value), Is.EqualTo(new[] { 5.0, 5.0 }));
+        });
     }
 }
