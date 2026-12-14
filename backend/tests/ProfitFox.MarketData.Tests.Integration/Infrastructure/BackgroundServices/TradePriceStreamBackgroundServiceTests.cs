@@ -8,12 +8,14 @@ using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.Core;
 
+using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePeriod;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
 using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Application.Queries.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Domain.Entities.TradePrices.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Instruments;
 using ProfitFox.MarketData.Domain.ValueObjects.TradePrices;
 using ProfitFox.MarketData.Infrastructure;
@@ -32,9 +34,11 @@ public class TradePriceStreamBackgroundServiceTests
     {
         _time = new WatchedTimeProvider(Start);
         _saved = [];
+        _sent = [];
         _sender = Substitute.For<ISender>();
         BybitHas(SolLinear, SolSpot);
         _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
+        _sender.Send(Arg.Any<BuildTradePricePeriodCommand>(), Arg.Any<CancellationToken>()).Returns(Saved);
     }
 
     [TearDown]
@@ -71,6 +75,9 @@ public class TradePriceStreamBackgroundServiceTests
 
     private WatchedTimeProvider _time = null!;
     private List<SaveTradePriceMinutesCommand> _saved = null!;
+
+    // The saves and builds, in the order they were sent.
+    private List<object> _sent = null!;
     private ISender _sender = null!;
     private ServiceProvider? _services;
     private TradePriceStreamBackgroundService? _service;
@@ -130,7 +137,12 @@ public class TradePriceStreamBackgroundServiceTests
 
     private Task Saved(CallInfo call)
     {
-        _saved.Add((SaveTradePriceMinutesCommand)call[0]!);
+        if (call[0] is SaveTradePriceMinutesCommand save)
+        {
+            _saved.Add(save);
+        }
+
+        _sent.Add(call[0]!);
 
         return Task.CompletedTask;
     }
@@ -223,6 +235,55 @@ public class TradePriceStreamBackgroundServiceTests
         Assert.That(
             _saved.Single().Minutes.Select(minute => minute.Time),
             Is.EquivalentTo(new[] { Minute, Minute.AddMinutes(1), Minute.AddMinutes(2) }));
+    }
+
+    [Test]
+    public async Task An_hour_is_built_once_its_last_minute_is_saved_and_a_day_once_its_last_hour_is_built()
+    {
+        // The service starts at 23:58:59; the minute of 23:59 is saved at 00:00:05.
+        DateTimeOffset midnight = Minute.Date.AddDays(1);
+        _time.SetUtcNow(midnight.AddMinutes(-1).AddSeconds(-1));
+        await StartAsync();
+        Trade(SolLinear, midnight.AddSeconds(-50), price: 58.10m, size: 2m, bought: true);
+
+        await PassUntilAsync(midnight.AddSeconds(4));
+        int early = _sent.Count;
+        await PassUntilAsync(midnight.AddSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(early, Is.Zero);
+            Assert.That(_sent[0], Is.TypeOf<SaveTradePriceMinutesCommand>());
+            Assert.That(
+                _sent.Skip(1),
+                Is.EqualTo(
+                    new object[]
+                    {
+                        new BuildTradePricePeriodCommand(TradePricePeriod.Hour, midnight.AddHours(-1)),
+                        new BuildTradePricePeriodCommand(TradePricePeriod.Day, midnight.AddDays(-1))
+                    }));
+        });
+    }
+
+    [Test]
+    public async Task An_hour_whose_minutes_are_not_saved_is_built_only_after_they_are()
+    {
+        DateTimeOffset hour = Minute.AddMinutes(55);
+        _sender.Send(Arg.Any<SaveTradePriceMinutesCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call => _time.GetUtcNow() < hour.AddMinutes(2) ? Task.FromException(new InvalidOperationException("Storage is down.")) : Saved(call));
+        _time.SetUtcNow(hour.AddMinutes(-1).AddSeconds(-1));
+        await StartAsync();
+        Trade(SolLinear, hour.AddSeconds(-50), price: 58.10m, size: 2m, bought: true);
+
+        await PassUntilAsync(hour.AddMinutes(1).AddSeconds(5));
+        int whileFailing = _sent.OfType<BuildTradePricePeriodCommand>().Count();
+        await PassUntilAsync(hour.AddMinutes(2).AddSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(whileFailing, Is.Zero);
+            Assert.That(_sent.OfType<BuildTradePricePeriodCommand>(), Is.EqualTo(new[] { new BuildTradePricePeriodCommand(TradePricePeriod.Hour, hour.AddHours(-1)) }));
+        });
     }
 
     [Test]
