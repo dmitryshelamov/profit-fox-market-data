@@ -401,7 +401,7 @@ public class TradePriceStreamBackgroundServiceTests
         Trade(SolLinear, hour.AddSeconds(-50), price: 58.10m, size: 2m, bought: true);
 
         await PassUntilAsync(hour.AddMinutes(1).AddSeconds(5));
-        int whileFailing = _sent.OfType<BuildTradePricePeriodCommand>().Count();
+        int whileFailing = _sent.OfType<BuildTradePricePeriodCommand>().Count(build => build.Time == hour.AddHours(-1));
         await PassUntilAsync(hour.AddMinutes(2).AddSeconds(5));
 
         Assert.Multiple(() =>

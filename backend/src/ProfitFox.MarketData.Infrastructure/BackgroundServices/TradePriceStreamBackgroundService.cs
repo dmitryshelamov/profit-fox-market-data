@@ -25,7 +25,8 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     (<see cref="TradePriceMinutes" />). The service wakes at every whole second of UTC; once <see cref="TradePriceStreamSettings.LateSeconds" />
 ///     have passed after the end of a minute, the minute is closed and saved with the minutes of every other instrument in one batch, the
 ///     settings are read again and the catalog with them for the instruments listed since. Once the minutes of an hour that ended are
-///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour. The trades are joined into
+///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour; at its start the service
+///     builds again the ended hours of the day and of the day before, and that day, which a stop may have left unbuilt. The trades are joined into
 ///     taker orders as well (<see cref="TakerOrders" />): at every second the orders whose second ended with a turnover of
 ///     <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" /> or more are saved, so an order is stored about a second after it
 ///     came; a save that fails goes again at the next second, an order at most KeepMinutes after its time. A batch that fails is saved again with the
@@ -175,6 +176,15 @@ internal sealed class TradePriceStreamBackgroundService(
         _minutes = TradePriceMinutes.Create(_late);
         _closedBefore = MinuteRange.StartOfMinute(time.GetUtcNow() - _late);
         _coverage = TradePriceCoverage.Create(_closedBefore);
+
+        // A stop may have left an hour or a day that ended unbuilt, or a build that failed: the ended hours of today and of the day before
+        // and that day are built again once the first minute is saved. A build replaces what it built before.
+        if (stream.Bybit.Enabled)
+        {
+            var today = new DateTimeOffset(_closedBefore.UtcDateTime.Date, TimeSpan.Zero);
+            Ended(today.AddDays(-1), _closedBefore);
+        }
+
         trades.Listen(this);
         live.Serve(this);
         await ReadCatalogAsync(stream, stoppingToken);
@@ -296,7 +306,12 @@ internal sealed class TradePriceStreamBackgroundService(
             unsaved = [.. _unsaved.Values];
         }
 
-        Ended(_closedBefore, closedBefore);
+        // A collection that is off collects no minute, so it has no hour to build.
+        if (stream.Bybit.Enabled)
+        {
+            Ended(_closedBefore, closedBefore);
+        }
+
         _closedBefore = closedBefore;
 
         if (unsaved.Length == 0)
