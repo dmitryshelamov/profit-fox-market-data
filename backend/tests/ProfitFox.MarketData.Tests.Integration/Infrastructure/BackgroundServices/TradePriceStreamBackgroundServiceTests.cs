@@ -434,6 +434,43 @@ public class TradePriceStreamBackgroundServiceTests
     }
 
     [Test]
+    public async Task A_minute_step_held_by_a_build_longer_than_keep_minutes_loses_no_minute_and_no_coverage()
+    {
+        // The first build of the start waits on storage from 14:05:05 to 14:20:30.
+        var building = new TaskCompletionSource();
+        var builds = 0;
+        _sender.Send(Arg.Any<BuildTradePricePeriodCommand>(), Arg.Any<CancellationToken>())
+            .Returns(call => Interlocked.Increment(ref builds) == 1 ? building.Task : Saved(call));
+        await StartAsync();
+        Listener.Heard(BybitCategory.Linear, ["SOLUSDT"], Start);
+
+        try
+        {
+            for (var minute = 0; minute < 15; minute++)
+            {
+                Trade(SolLinear, Minute.AddMinutes(minute).AddSeconds(30), price: 58m, size: 1m, bought: true);
+                await PassUntilAsync(Minute.AddMinutes(minute + 1));
+            }
+
+            await PassUntilAsync(Minute.AddMinutes(15).AddSeconds(30));
+        }
+        finally
+        {
+            building.SetResult();
+        }
+
+        await PassUntilAsync(Minute.AddMinutes(17).AddSeconds(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                _saved.SelectMany(save => save.Minutes).Select(minute => minute.Time),
+                Is.EquivalentTo(Enumerable.Range(start: 0, count: 15).Select(minute => Minute.AddMinutes(minute))));
+            Assert.That(CoveredMinutes.Merge(_covered), Is.EqualTo(new[] { new CoveredMinutes(SolLinear.Id, Minute, Minute.AddMinutes(17)) }));
+        });
+    }
+
+    [Test]
     public async Task A_late_trade_of_a_minute_the_run_before_saved_is_not_saved_again_by_a_start()
     {
         // The service starts at 14:05:20; a trade of 14:04 comes late, the minute was saved by the run before.
@@ -444,6 +481,31 @@ public class TradePriceStreamBackgroundServiceTests
         await PassUntilAsync(Minute.AddMinutes(1).AddSeconds(5));
 
         Assert.That(_saved.SelectMany(save => save.Minutes), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_start_builds_twelve_periods_a_minute_in_their_order_and_an_hour_that_ends_after_them()
+    {
+        // 15:00:20: 24 hours of the day before, that day and 15 hours of today wait, 40 builds.
+        _time.SetUtcNow(Minute.AddMinutes(55).AddSeconds(20));
+        await StartAsync();
+        var waiting = new List<int>();
+
+        for (var step = 1; step <= 4; step++)
+        {
+            await PassUntilAsync(Minute.AddMinutes(55 + step).AddSeconds(5));
+            waiting.Add(_sent.OfType<BuildTradePricePeriodCommand>().Count());
+        }
+
+        BuildTradePricePeriodCommand[] builds = [.. _sent.OfType<BuildTradePricePeriodCommand>()];
+        DateTimeOffset yesterday = new DateTimeOffset(Minute.UtcDateTime.Date, TimeSpan.Zero).AddDays(-1);
+        Assert.Multiple(() =>
+        {
+            Assert.That(waiting, Is.EqualTo(new[] { 12, 24, 36, 40 }));
+            Assert.That(builds[23], Is.EqualTo(new BuildTradePricePeriodCommand(TradePricePeriod.Hour, yesterday.AddHours(23))));
+            Assert.That(builds[24], Is.EqualTo(new BuildTradePricePeriodCommand(TradePricePeriod.Day, yesterday)));
+            Assert.That(builds[^1], Is.EqualTo(new BuildTradePricePeriodCommand(TradePricePeriod.Hour, yesterday.AddDays(1).AddHours(14))));
+        });
     }
 
     [Test]
