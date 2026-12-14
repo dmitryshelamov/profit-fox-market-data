@@ -11,19 +11,18 @@ namespace ProfitFox.MarketData.Domain.Entities.TradePrices;
 /// </summary>
 public sealed class TradePriceMinutes : AggregateRoot
 {
-    private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
-
     private readonly TimeSpan _late;
 
     // The rows of the minutes that go on, by instrument and minute, each by price.
     private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Minute), Dictionary<decimal, Sums>> _open = [];
 
     // The minutes before this one are closed.
-    private DateTimeOffset _closedBefore = DateTimeOffset.MinValue;
+    private DateTimeOffset _closedBefore;
 
-    private TradePriceMinutes(TimeSpan late)
+    private TradePriceMinutes(TimeSpan late, DateTimeOffset closedBefore)
     {
         _late = late;
+        _closedBefore = closedBefore;
     }
 
     /// <summary>
@@ -32,7 +31,7 @@ public sealed class TradePriceMinutes : AggregateRoot
     /// </summary>
     public static TradePriceMinutes Create(TimeSpan late, DateTimeOffset closedBefore)
     {
-        return new TradePriceMinutes(late);
+        return new TradePriceMinutes(late, closedBefore);
     }
 
     /// <summary>
