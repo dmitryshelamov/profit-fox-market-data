@@ -220,8 +220,8 @@
 свечей как прежде». Формы ответов дописаны в `trade-price-query`; правила нечитаемого файла и живого предела скорости — в
 `trade-price-archive`.
 
-Открыто для владельца: находка 9. У пары spot в `instruments-info` нет времени запуска (поля: `symbolId`, `symbol`,
-`baseCoin`, `quoteCoin`, `innovation`, `status`, `marginTrading`, `stTag`, фильтры, `symbolType`, `xstockMultiplier`), поэтому
-у новой пары spot дни до её появления спрашиваются у архива и отмечаются `NoArchive` (не больше 90 запросов с 404 один раз
-на пару). Тест «Молодая пара» для spot не написан до решения.
-
+Находка 9 решена главной сессией 2026-12-14: «принять 404 разово». Код не менялся; в `trade-price-archive` требование о днях
+до запуска вынесено в «Дни до запуска инструмента»: linear — без запроса по `launchTime`, spot — день спрашивается один раз и
+отмечается «архива нет»; добавлен сценарий «Молодая пара spot». Тесты:
+`A_pair_of_spot_has_each_day_before_it_traded_asked_once_and_marked_without_an_archive` (77 дней с 404 по одному разу и
+`NoArchive`, 13 из файлов, следующая команда ничего не спрашивает) и `Days_without_an_archive_in_a_row_do_not_stop_the_round`.
