@@ -12,6 +12,7 @@ using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookMinutes;
 using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookWalls;
 using ProfitFox.MarketData.Application.Contracts.Instruments;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Application.Queries.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.Entities.OrderBooks;
@@ -51,7 +52,7 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 internal sealed class OrderBookStreamBackgroundService(
     IServiceScopeFactory scopes,
     IBybitOrderBookStreamClient bybit,
-    LinearTradeRelay trades,
+    TradeRelay trades,
     LiveOrderBooks books,
     IOptionsMonitor<OrderBookStreamSettings> settings,
     OrderBookStreamMetrics metrics,
@@ -125,7 +126,7 @@ internal sealed class OrderBookStreamBackgroundService(
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         metrics.CountBooks(() => _contracts.Values.Count(contract => contract.Book.IsCollected));
-        trades.Listen(Traded);
+        trades.ListenToLinear(Traded);
 
         return Task.WhenAll(SubscribeAsync(stoppingToken), SampleAsync(stoppingToken), ResubscribeCrossedAsync(stoppingToken), SaveAsync(stoppingToken));
     }
@@ -435,7 +436,7 @@ internal sealed class OrderBookStreamBackgroundService(
     }
 
     // Called on the threads of the stream of candles for every trade of a linear contract: only one at the price of a wall counts.
-    private void Traded(BybitLinearTrade trade)
+    private void Traded(BybitStreamTrade trade)
     {
         if (!_contracts.TryGetValue(trade.Symbol, out OrderBookContract? contract))
         {

@@ -9,7 +9,7 @@ using Microsoft.Extensions.Logging;
 
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.Candles;
-using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.ValueObjects.Candles;
 
@@ -30,7 +30,7 @@ internal sealed class BybitCandleStreamClient(
     IBybitSocketClient bybit,
     TimeProvider time,
     ILogger<BybitCandleStreamClient> logger,
-    IBybitLinearTradeListener? trades = null) : IBybitCandleStreamClient
+    IBybitTradeListener? trades = null) : IBybitCandleStreamClient
 {
     // The most topics Bybit takes in one subscribe request of spot; linear uses the same, so both lay out alike.
     private const int BatchSize = 10;
@@ -158,7 +158,7 @@ internal sealed class BybitCandleStreamClient(
     {
         try
         {
-            trades?.Traded(new BybitLinearTrade(trade.Symbol, Utc(trade.Timestamp), trade.Price, trade.Quantity, trade.Side == OrderSide.Buy));
+            trades?.Traded(new BybitStreamTrade(BybitCategory.Linear, trade.Symbol, Utc(trade.Timestamp), trade.Price, trade.Quantity, trade.Side == OrderSide.Buy));
         }
         catch (Exception exception)
         {

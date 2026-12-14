@@ -9,10 +9,20 @@
 
 ## 1. Слушатель сделок обеих категорий
 
-- [ ] 1.1 Красные тесты: сделка spot и сделка linear доходят до нового получателя с категорией, временем до мс,
+- [x] 1.1 Красные тесты: сделка spot и сделка linear доходят до нового получателя с категорией, временем до мс,
   ценой, объёмом и стороной; события «слышен с T» и «потерян» приходят при подписке, обрыве и возврате соединения;
   учёт стен получает только сделки linear; объём покупок свечей (`candle-stream`) считается как прежде. Проверка: новые
-  тесты красные, прежние тесты потока свечей и стен зелёные без правок.
+  тесты красные, прежние тесты потока свечей и стен зелёные; из прежних изменены два, только тем, что вынуждено заменой типа.
+  - 2026-12-14: красные 7 новых — `BybitCandleStreamClientTests` (`A_trade_goes_to_the_listener_of_trades_with_its_time_to_the_millisecond`,
+    `The_listener_of_trades_hears_the_symbols_once_subscribed_and_loses_them_while_their_connection_is_broken`),
+    `TradeRelayTests` (три), `OrderBookStreamBackgroundServiceTests.A_trade_of_spot_at_the_price_of_a_wall_does_not_count_for_it`,
+    и изменённый `Every_trade_goes_to_the_listener_of_trades_as_well_with_its_category`; остальные 53 тех же трёх классов зелёные.
+  - Изменены два прежних теста (решение главной сессии, вариант А): `BybitCandleStreamClientTests.Every_linear_trade_goes_to_the_listener_of_trades_as_well_and_a_trade_of_spot_does_not`
+    стал `Every_trade_goes_to_the_listener_of_trades_as_well_with_its_category` — тип слушателя `IBybitTradeListener` и
+    ожидание: 3 сделки с категорией (spot 5 по 100 и две linear) вместо 2 linear; проверка объёма покупок свечей (5 и 2) та же.
+    `OrderBookStreamBackgroundServiceTests`, помощник `Trade`: тип `IBybitTradeListener` и сделка `BybitStreamTrade` с категорией
+    linear по умолчанию; утверждения тестов стен не тронуты. «Spot не доходит до стен» проверяют `TradeRelayTests` и новый тест
+    стен через DI; `A_listener_of_trades_that_fails_leaves_the_buy_volume_of_the_candle_as_it_is` — только тип слушателя.
 - [ ] 1.2 `IBybitTradeListener` вместо `IBybitLinearTradeListener`, ретранслятор на двух получателей (решение 1).
   Проверка: тесты 1.1 зелёные.
 

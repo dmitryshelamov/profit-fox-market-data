@@ -20,6 +20,7 @@ using ProfitFox.MarketData.Application.Commands.OrderBooks.SaveOrderBookWalls;
 using ProfitFox.MarketData.Application.Contracts.Instruments.Converters;
 using ProfitFox.MarketData.Application.Exceptions;
 using ProfitFox.MarketData.Application.Ports.OrderBooks;
+using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Application.Queries.Instruments;
 using ProfitFox.MarketData.Application.Queries.OrderBooks;
 using ProfitFox.MarketData.Domain.Entities.Instruments;
@@ -263,9 +264,9 @@ public class OrderBookStreamBackgroundServiceTests
         Change(subscription, "BTCUSDT", [new OrderBookLevel(price, size)], []);
     }
 
-    private void Trade(decimal price, decimal size, bool takerIsBuyer)
+    private void Trade(decimal price, decimal size, bool takerIsBuyer, BybitCategory category = BybitCategory.Linear)
     {
-        _services!.GetRequiredService<IBybitLinearTradeListener>().Traded(new BybitLinearTrade("BTCUSDT", _time.GetUtcNow(), price, size, takerIsBuyer));
+        _services!.GetRequiredService<IBybitTradeListener>().Traded(new BybitStreamTrade(category, "BTCUSDT", _time.GetUtcNow(), price, size, takerIsBuyer));
     }
 
     // The calm book from the start, its threshold there at 09:00:59, and the buy orders of 99.50 with 100 from 09:01:00 on: a wall from
@@ -1204,6 +1205,25 @@ public class OrderBookStreamBackgroundServiceTests
         {
             Assert.That(wall.Fills, Is.EqualTo(1));
             Assert.That(wall.Traded, Is.EqualTo(5m));
+        });
+    }
+
+    [Test]
+    public async Task A_trade_of_spot_at_the_price_of_a_wall_does_not_count_for_it()
+    {
+        await WallAt9950Async();
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(4));
+        TakeSavedWalls();
+
+        Trade(price: 99.50m, size: 5m, takerIsBuyer: false, BybitCategory.Spot);
+        Trade(price: 99.50m, size: 2m, takerIsBuyer: false);
+        await PassUntilAsync(Minute.AddMinutes(6).AddSeconds(9));
+
+        Wall wall = TakeSavedWalls().SelectMany(walls => walls).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(wall.Fills, Is.EqualTo(1));
+            Assert.That(wall.Traded, Is.EqualTo(2m));
         });
     }
 
