@@ -75,6 +75,10 @@ public class TradePriceArchiveBackgroundServiceTests
 
     private static readonly Instrument BtcSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot());
 
+    private static readonly Instrument EthLinear = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("ETH"));
+
+    private static readonly Instrument EthSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("ETH"));
+
     private static readonly Instrument SolUsdcSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("SOL", quoteAsset: "USDC"));
 
     private WatchedTimeProvider _time = null!;
@@ -301,5 +305,26 @@ public class TradePriceArchiveBackgroundServiceTests
         await StartAsync();
 
         Assert.That(_sent, Has.Count.EqualTo(3));
+    }
+
+    [Test]
+    public async Task Three_files_that_cannot_be_read_with_instruments_that_had_nothing_to_read_between_them_stop_the_round()
+    {
+        // Parallelism 1: the instruments go in the order of the catalog; the ones with nothing left do not ask the archive.
+        Instrument[] failing = [SolLinear, BtcLinear, EthLinear];
+        Answer(
+            (instrumentId, sent) => sent > 0 ? RebuildTradePriceDayResult.NothingLeft
+                : failing.Any(instrument => instrument.Id == instrumentId) ? RebuildTradePriceDayResult.Unreadable
+                : instrumentId == EthSpot.Id ? RebuildTradePriceDayResult.Rebuilt : RebuildTradePriceDayResult.NothingLeft,
+            SolLinear,
+            SolSpot,
+            BtcLinear,
+            BtcSpot,
+            EthLinear,
+            EthSpot);
+
+        await StartAsync();
+
+        Assert.That(_sent.Select(sent => sent.InstrumentId), Is.EqualTo(new[] { SolLinear.Id, SolSpot.Id, BtcLinear.Id, BtcSpot.Id, EthLinear.Id }));
     }
 }
