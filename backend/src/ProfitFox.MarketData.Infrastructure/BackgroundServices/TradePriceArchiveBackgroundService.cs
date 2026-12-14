@@ -104,7 +104,11 @@ internal sealed class TradePriceArchiveBackgroundService(
                         return;
                     }
 
-                    Interlocked.Exchange(ref unreadableInARow, value: 0);
+                    // Only an answer of the archive tells it is there; an instrument with nothing left to read did not ask it.
+                    if (result != RebuildTradePriceDayResult.NothingLeft)
+                    {
+                        Interlocked.Exchange(ref unreadableInARow, value: 0);
+                    }
 
                     if (result == RebuildTradePriceDayResult.Rebuilt)
                     {
