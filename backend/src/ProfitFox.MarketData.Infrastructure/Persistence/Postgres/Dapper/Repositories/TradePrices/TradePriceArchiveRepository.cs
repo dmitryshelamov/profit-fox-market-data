@@ -30,7 +30,8 @@ internal sealed class TradePriceArchiveRepository(
 
     public async Task MarkNoArchiveAsync(Guid instrumentId, DateOnly day, DateTimeOffset checkedAt, CancellationToken cancellationToken)
     {
-        await connection.ExecuteAsync(TradePriceArchiveRepositoryQueries.Mark(instrumentId, day, ArchiveDayState.NoArchive, checkedAt, transaction: null, cancellationToken));
+        await connection.ExecuteAsync(
+            TradePriceArchiveRepositoryQueries.Mark(instrumentId, day, ArchiveDayState.NoArchive, checkedAt, transaction: null, cancellationToken));
     }
 
     public async Task ReplaceDayAsync(

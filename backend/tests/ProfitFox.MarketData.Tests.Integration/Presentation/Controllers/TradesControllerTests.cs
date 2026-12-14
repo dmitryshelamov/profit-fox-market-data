@@ -101,7 +101,10 @@ public class TradesControllerTests
                     new TradePriceMinute(
                         Sol.Id,
                         Hour,
-                        [.. Enumerable.Range(start: 0, count: 3001).Select(cent => new TradePriceRow(50m + cent * 0.01m, buyVolume: 1m, sellVolume: 0m, buyCount: 1, sellCount: 0))])
+                        [
+                            .. Enumerable.Range(start: 0, count: 3001)
+                                .Select(cent => new TradePriceRow(50m + cent * 0.01m, buyVolume: 1m, sellVolume: 0m, buyCount: 1, sellCount: 0))
+                        ])
                 ],
                 CancellationToken.None);
 
@@ -154,7 +157,7 @@ public class TradesControllerTests
         Assert.That(
             JsonDocument.Parse(json).RootElement.ToString(),
             Is.EqualTo(
-                """{"candles":[{"time":"2026-12-13T14:00:00+00:00","covered":false,"buyVolume":2,"sellVolume":1.5,"buyCount":1,"sellCount":1,"rows":[{"price":58.1,"buyVolume":2,"sellVolume":1.5,"buyCount":1,"sellCount":1}]}]}"""));
+                """{"candles":[{"time":"2026-12-13T14:00:00+00:00","covered":false,"buyVolume":2,"sellVolume":1.5,"buyCount":1,"sellCount":1,"rows":[{"price":58.10,"buyVolume":2,"sellVolume":1.5,"buyCount":1,"sellCount":1}]}]}"""));
     }
 
     [Test]

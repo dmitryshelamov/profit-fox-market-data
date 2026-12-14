@@ -121,7 +121,8 @@ public class GetFootprintQueryHandlerTests
     public async Task A_step_that_would_give_a_candle_more_than_2000_rows_is_refused()
     {
         // A day of BTCUSDT that ranged 3000: at a step of 0.1, 30 000 rows.
-        await _reads.MinuteAsync(Btc, Midnight.AddHours(9), [.. Enumerable.Range(start: 0, count: 3001).Select(dollar => Bought(price: 90_000m + dollar, volume: 0.01m))]);
+        TradePriceRow[] rows = [.. Enumerable.Range(start: 0, count: 3001).Select(dollar => Bought(price: 90_000m + dollar, volume: 0.01m))];
+        await _reads.MinuteAsync(Btc, Midnight.AddHours(9), rows);
 
         Assert.ThrowsAsync<QueryRefusedException>(() => ReadAsync(CandleInterval.OneDay, step: 0.1m, before: Midnight.AddDays(1), instrument: Btc));
     }

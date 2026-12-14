@@ -72,6 +72,26 @@ public sealed class TakerOrders : AggregateRoot
         return taken;
     }
 
+    /// <summary>
+    ///     The orders of the instrument of a turnover of <paramref name="minTurnover" /> or more counted since they were last taken, or
+    ///     never taken: the ones whose second goes on and the ones a late fill changed.
+    /// </summary>
+    public IReadOnlyList<LargeTrade> Pending(Guid instrumentId, decimal minTurnover)
+    {
+        return
+        [
+            .. _orders.Where(order => order.Key.InstrumentId == instrumentId && order.Value.Changed && order.Value.Turnover >= minTurnover)
+                .Select(order => new LargeTrade(
+                    instrumentId,
+                    order.Key.Time,
+                    order.Key.Side,
+                    order.Value.Turnover / order.Value.Volume,
+                    order.Value.Volume,
+                    order.Value.Turnover,
+                    order.Value.Fills))
+        ];
+    }
+
     // The fills of one order so far.
     private sealed class Order
     {

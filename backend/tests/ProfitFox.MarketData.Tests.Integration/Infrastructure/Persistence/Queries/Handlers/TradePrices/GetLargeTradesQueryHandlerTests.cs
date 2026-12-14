@@ -44,8 +44,11 @@ public class GetLargeTradesQueryHandlerTests
     public async Task A_page_of_the_history_is_the_newest_orders_and_its_cursor_points_at_the_next_one()
     {
         // 5 108 orders of 25 000 and more, a second apart, among smaller ones.
-        LargeTrade[] large = [.. Enumerable.Range(start: 0, count: 5108).Select(order => Large(Midnight.AddSeconds(order * 10), TradeSide.Buy, turnover: 25_000m + order))];
-        await _reads.LargeAsync([.. large, .. Enumerable.Range(start: 0, count: 100).Select(order => Large(Midnight.AddSeconds(order * 10 + 5), TradeSide.Sell, turnover: 12_000m))]);
+        LargeTrade[] large =
+            [.. Enumerable.Range(start: 0, count: 5108).Select(order => Large(Midnight.AddSeconds(order * 10), TradeSide.Buy, turnover: 25_000m + order))];
+        LargeTrade[] small =
+            [.. Enumerable.Range(start: 0, count: 100).Select(order => Large(Midnight.AddSeconds(order * 10 + 5), TradeSide.Sell, turnover: 12_000m))];
+        await _reads.LargeAsync([.. large, .. small]);
 
         LargeTradesInternal first = await ReadAsync(limit: 50);
         LargeTradesInternal second = await ReadAsync(before: LargeTradeCursor.Parse(first.Next!), limit: 50);
@@ -104,7 +107,8 @@ public class GetLargeTradesQueryHandlerTests
     [Test]
     public async Task The_largest_orders_of_a_period_come_largest_first_without_a_cursor()
     {
-        LargeTrade[] orders = [.. Enumerable.Range(start: 0, count: 600).Select(order => Large(Midnight.AddMinutes(order), TradeSide.Buy, turnover: 25_000m + order * 7 % 600))];
+        LargeTrade[] orders =
+            [.. Enumerable.Range(start: 0, count: 600).Select(order => Large(Midnight.AddMinutes(order), TradeSide.Buy, turnover: 25_000m + order * 7 % 600))];
         await _reads.LargeAsync(orders);
 
         LargeTradesInternal top = await ReadAsync(from: Midnight, to: Midnight.AddDays(1), top: 500);

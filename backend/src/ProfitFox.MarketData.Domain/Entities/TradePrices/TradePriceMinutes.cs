@@ -87,6 +87,21 @@ public sealed class TradePriceMinutes : AggregateRoot
         return closed;
     }
 
+    /// <summary>
+    ///     The minutes of the instrument that go on, with the rows counted so far, a row a price by ascending price.
+    /// </summary>
+    public IReadOnlyList<TradePriceMinute> Open(Guid instrumentId)
+    {
+        return
+        [
+            .. _open.Where(minute => minute.Key.InstrumentId == instrumentId)
+                .Select(minute => new TradePriceMinute(
+                    instrumentId,
+                    minute.Key.Minute,
+                    [.. minute.Value.Values.OrderBy(sums => sums.Price).Select(sums => sums.ToRow())]))
+        ];
+    }
+
     // The trades of one price of a minute.
     private sealed class Sums(decimal price)
     {

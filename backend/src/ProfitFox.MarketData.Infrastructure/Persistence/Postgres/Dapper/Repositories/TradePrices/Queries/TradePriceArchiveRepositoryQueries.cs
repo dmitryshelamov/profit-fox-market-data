@@ -29,10 +29,10 @@ internal static class TradePriceArchiveRepositoryQueries
     // instrument.
     private const string BuildDaySql = """
                                        INSERT INTO trade_price_hours (instrument_id, hour, price, buy_volume, sell_volume, buy_count, sell_count)
-                                       SELECT instrument_id, date_trunc('hour', minute), price, sum(buy_volume), sum(sell_volume), sum(buy_count), sum(sell_count)
+                                       SELECT instrument_id, date_trunc('hour', minute, 'UTC'), price, sum(buy_volume), sum(sell_volume), sum(buy_count), sum(sell_count)
                                        FROM trade_price_minutes
                                        WHERE instrument_id = @InstrumentId AND minute >= @Start AND minute < @End
-                                       GROUP BY instrument_id, date_trunc('hour', minute), price;
+                                       GROUP BY instrument_id, date_trunc('hour', minute, 'UTC'), price;
 
                                        INSERT INTO trade_price_days (instrument_id, day, price, buy_volume, sell_volume, buy_count, sell_count)
                                        SELECT instrument_id, @Start, price, sum(buy_volume), sum(sell_volume), sum(buy_count), sum(sell_count)

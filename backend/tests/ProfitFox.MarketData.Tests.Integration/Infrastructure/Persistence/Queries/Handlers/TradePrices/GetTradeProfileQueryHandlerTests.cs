@@ -107,7 +107,8 @@ public class GetTradeProfileQueryHandlerTests
     [Test]
     public async Task A_step_that_would_give_more_than_2000_rows_is_refused()
     {
-        await _reads.MinuteAsync(Btc, Yesterday.AddHours(9), [.. Enumerable.Range(start: 0, count: 3001).Select(dollar => Bought(price: 90_000m + dollar, volume: 0.01m))]);
+        TradePriceRow[] rows = [.. Enumerable.Range(start: 0, count: 3001).Select(dollar => Bought(price: 90_000m + dollar, volume: 0.01m))];
+        await _reads.MinuteAsync(Btc, Yesterday.AddHours(9), rows);
 
         Assert.ThrowsAsync<QueryRefusedException>(() =>
             _reads.ReadAsync(new GetTradeProfileQuery(Btc.Id, new ProfileWindow(Yesterday, Midnight, step: 0.1m))));

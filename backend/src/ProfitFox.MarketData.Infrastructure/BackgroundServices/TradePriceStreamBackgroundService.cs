@@ -8,6 +8,7 @@ using ProfitFox.MarketData.Application.Commands.TradePrices.BuildTradePricePerio
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveLargeTrades;
 using ProfitFox.MarketData.Application.Commands.TradePrices.SaveTradePriceMinutes;
 using ProfitFox.MarketData.Application.Contracts.Instruments;
+using ProfitFox.MarketData.Application.Ports.TradePrices;
 using ProfitFox.MarketData.Application.Ports.Trades;
 using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
 using ProfitFox.MarketData.Domain.Entities.TradePrices;
@@ -33,14 +34,16 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     A minute is collected whole when the stream heard the trades of its instrument and the collection counted them from its start until
 ///     it was closed (<see cref="TradePriceCoverage" />): the relay tells when the trades of a symbol are heard and lost, and an instrument
 ///     the collection starts to count, at its start or once it is listed, is counted from that moment. The minutes collected whole are
-///     added to the coverage once their rows are stored; a minute dropped unsaved takes the ranges up to it with it.
+///     added to the coverage once their rows are stored; a minute dropped unsaved takes the ranges up to it with it. What is counted and not
+///     stored yet, the minutes and the large orders, is served to the reads through <see cref="LiveTradePrices" />.
 /// </summary>
 internal sealed class TradePriceStreamBackgroundService(
     IServiceScopeFactory scopes,
     TradeRelay trades,
     IOptionsMonitor<TradePriceStreamSettings> settings,
+    LiveTradePrices live,
     TimeProvider time,
-    ILogger<TradePriceStreamBackgroundService> logger) : BackgroundService, IBybitTradeListener
+    ILogger<TradePriceStreamBackgroundService> logger) : BackgroundService, IBybitTradeListener, ILiveTradePrices
 {
     private const string Usdt = "USDT";
 
@@ -99,6 +102,32 @@ internal sealed class TradePriceStreamBackgroundService(
         }
     }
 
+    public IReadOnlyList<TradePriceMinute> UnsavedMinutes(Guid instrumentId)
+    {
+        lock (_lock)
+        {
+            return [.. _minutes.Open(instrumentId), .. _unsaved.Values.Where(minute => minute.InstrumentId == instrumentId)];
+        }
+    }
+
+    public IReadOnlyList<LargeTrade> UnsavedLargeTrades(Guid instrumentId, decimal minTurnover)
+    {
+        lock (_lock)
+        {
+            var trades = _unsavedLarge.Values
+                .Where(trade => trade.InstrumentId == instrumentId && trade.Turnover >= minTurnover)
+                .ToDictionary(trade => (trade.Time, trade.Side));
+
+            // An order a late fill changed since it was taken is told as it is now.
+            foreach (LargeTrade pending in _orders.Pending(instrumentId, minTurnover))
+            {
+                trades[(pending.Time, pending.Side)] = pending;
+            }
+
+            return [.. trades.Values];
+        }
+    }
+
     public void Heard(BybitCategory category, IReadOnlyCollection<string> symbols, DateTimeOffset since)
     {
         IReadOnlyDictionary<(BybitCategory Category, string Symbol), Guid> instruments = _instruments;
@@ -144,6 +173,7 @@ internal sealed class TradePriceStreamBackgroundService(
         _closedBefore = MinuteRange.StartOfMinute(time.GetUtcNow() - _late);
         _coverage = TradePriceCoverage.Create(_closedBefore);
         trades.Listen(this);
+        live.Serve(this);
         await ReadCatalogAsync(stream, stoppingToken);
 
         DateTimeOffset? last = null;
@@ -249,6 +279,8 @@ internal sealed class TradePriceStreamBackgroundService(
     {
         DateTimeOffset closedBefore = MinuteRange.StartOfMinute(second - _late);
 
+        TradePriceMinute[] unsaved;
+
         lock (_lock)
         {
             foreach (TradePriceMinute minute in _minutes.Close(second))
@@ -257,28 +289,33 @@ internal sealed class TradePriceStreamBackgroundService(
             }
 
             _uncovered.AddRange(_coverage.Close(closedBefore));
+            DropExpired(second, TimeSpan.FromMinutes(stream.KeepMinutes));
+            unsaved = [.. _unsaved.Values];
         }
 
         Ended(_closedBefore, closedBefore);
         _closedBefore = closedBefore;
-        DropExpired(second, TimeSpan.FromMinutes(stream.KeepMinutes));
 
-        if (_unsaved.Count == 0)
+        if (unsaved.Length == 0)
         {
             return true;
         }
 
         try
         {
-            await scopes.SendAsync(new SaveTradePriceMinutesCommand([.. _unsaved.Values]), stoppingToken);
-            logger.LogDebug("Saved {Minutes} minutes by price of Bybit.", _unsaved.Count);
-            _unsaved.Clear();
+            await scopes.SendAsync(new SaveTradePriceMinutesCommand(unsaved), stoppingToken);
+            logger.LogDebug("Saved {Minutes} minutes by price of Bybit.", unsaved.Length);
+
+            lock (_lock)
+            {
+                _unsaved.Clear();
+            }
 
             return true;
         }
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
-            logger.LogError(exception, "Saving {Minutes} minutes by price failed; it is tried again at the next minute.", _unsaved.Count);
+            logger.LogError(exception, "Saving {Minutes} minutes by price failed; it is tried again at the next minute.", unsaved.Length);
 
             return false;
         }
@@ -288,20 +325,24 @@ internal sealed class TradePriceStreamBackgroundService(
     // them are saved in one batch, in a scope of its own. A save that fails is logged and sent again at the next second.
     private async Task SaveLargeAsync(DateTimeOffset second, TradePriceStreamSettings stream, CancellationToken stoppingToken)
     {
+        (Guid InstrumentId, DateTimeOffset Time, TradeSide Side)[] expired;
+        LargeTrade[] unsaved;
+
         lock (_lock)
         {
             foreach (LargeTrade trade in _orders.Take(second, stream.LargeTradeMinTurnover))
             {
                 _unsavedLarge[(trade.InstrumentId, trade.Time, trade.Side)] = trade;
             }
-        }
 
-        (Guid InstrumentId, DateTimeOffset Time, TradeSide Side)[] expired =
-            [.. _unsavedLarge.Keys.Where(key => key.Time + TimeSpan.FromMinutes(stream.KeepMinutes) < second)];
+            expired = [.. _unsavedLarge.Keys.Where(key => key.Time + TimeSpan.FromMinutes(stream.KeepMinutes) < second)];
 
-        foreach ((Guid InstrumentId, DateTimeOffset Time, TradeSide Side) key in expired)
-        {
-            _unsavedLarge.Remove(key);
+            foreach ((Guid InstrumentId, DateTimeOffset Time, TradeSide Side) key in expired)
+            {
+                _unsavedLarge.Remove(key);
+            }
+
+            unsaved = [.. _unsavedLarge.Values];
         }
 
         if (expired.Length > 0)
@@ -312,19 +353,30 @@ internal sealed class TradePriceStreamBackgroundService(
                 stream.KeepMinutes);
         }
 
-        if (_unsavedLarge.Count == 0)
+        if (unsaved.Length == 0)
         {
             return;
         }
 
         try
         {
-            await scopes.SendAsync(new SaveLargeTradesCommand([.. _unsavedLarge.Values]), stoppingToken);
-            _unsavedLarge.Clear();
+            await scopes.SendAsync(new SaveLargeTradesCommand(unsaved), stoppingToken);
+
+            // Only the orders sent: one a late fill changed meanwhile is sent again.
+            lock (_lock)
+            {
+                foreach (LargeTrade trade in unsaved)
+                {
+                    if (_unsavedLarge.TryGetValue((trade.InstrumentId, trade.Time, trade.Side), out LargeTrade? now) && now == trade)
+                    {
+                        _unsavedLarge.Remove((trade.InstrumentId, trade.Time, trade.Side));
+                    }
+                }
+            }
         }
         catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
         {
-            logger.LogError(exception, "Saving {Trades} large orders failed; it is tried again at the next second.", _unsavedLarge.Count);
+            logger.LogError(exception, "Saving {Trades} large orders failed; it is tried again at the next second.", unsaved.Length);
         }
     }
 
@@ -387,6 +439,7 @@ internal sealed class TradePriceStreamBackgroundService(
         }
     }
 
+    // Under the lock.
     private void DropExpired(DateTimeOffset second, TimeSpan keep)
     {
         (Guid InstrumentId, DateTimeOffset Minute)[] expired = [.. _unsaved.Keys.Where(key => key.Minute + Minute + keep < second)];
