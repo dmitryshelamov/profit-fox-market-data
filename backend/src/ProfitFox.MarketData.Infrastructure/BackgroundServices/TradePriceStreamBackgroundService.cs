@@ -26,7 +26,9 @@ namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 ///     have passed after the end of a minute, the minute is closed and saved with the minutes of every other instrument in one batch, the
 ///     settings are read again and the catalog with them for the instruments listed since. Once the minutes of an hour that ended are
 ///     stored, the hour is built from them for every instrument, and a day from its hours after its last hour; at its start the service
-///     builds again the ended hours of the day and of the day before, and that day, which a stop may have left unbuilt. The trades are joined into
+///     builds again the ended hours of the day and of the day before, and that day, which a stop may have left unbuilt; a minute step makes
+///     at most twelve builds, in the order the periods ended, so a queue of them never holds the saving of the minutes. A minute, and
+///     its coverage, is kept KeepMinutes from when it was closed, however long the step before it took. The trades are joined into
 ///     taker orders as well (<see cref="TakerOrders" />): at every second, apart from the saving of minutes and the building of hours,
 ///     which go on beside the seconds, the orders whose second ended with a turnover of
 ///     <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" /> or more are saved, so an order is stored about a second after it
@@ -50,6 +52,12 @@ internal sealed class TradePriceStreamBackgroundService(
 {
     private const string Usdt = "USDT";
 
+    // The builds a minute step makes at most: the start asks for up to 49 (two days of hours and a day), which go in five steps, and
+    // an hour that ends meanwhile is built after them. Twelve builds of the whole market take about a second on a laptop (an hour of
+    // 252 000 rows of minutes 79 ms, a day of a million rows of hours 535 ms, see the design, decision 4), so a step stays well inside
+    // its minute on the server even on a busy day.
+    private const int MaxBuildsPerStep = 12;
+
     private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
 
     private static readonly TimeSpan Hour = TimeSpan.FromHours(1);
@@ -57,8 +65,11 @@ internal sealed class TradePriceStreamBackgroundService(
     // The minutes that go on; the trades come on the threads of the stream, the closing on the thread of the service.
     private readonly Lock _lock = new Lock();
 
-    // The closed minutes not stored yet, by instrument and minute, which only the thread of the service reads.
+    // The closed minutes not stored yet, by instrument and minute, under the lock: the reads take them too.
     private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Minute), TradePriceMinute> _unsaved = [];
+
+    // When each of them was closed: a minute is kept KeepMinutes from then, however late a step that was held closed it.
+    private readonly Dictionary<(Guid InstrumentId, DateTimeOffset Minute), DateTimeOffset> _unsavedSince = [];
 
     // The hours and days that ended and are not built yet, in the order they ended, which only the thread of the service reads.
     private readonly List<BuildTradePricePeriodCommand> _unbuilt = [];
@@ -76,7 +87,7 @@ internal sealed class TradePriceStreamBackgroundService(
 
     // The closed minutes collected whole whose rows are not stored yet, or whose coverage is not; only the thread of the service reads
     // them.
-    private readonly List<CoveredMinutes> _uncovered = [];
+    private readonly List<(CoveredMinutes Range, DateTimeOffset ClosedAt)> _uncovered = [];
 
     private TradePriceCoverage _coverage = TradePriceCoverage.Create(DateTimeOffset.MinValue);
 
@@ -334,9 +345,10 @@ internal sealed class TradePriceStreamBackgroundService(
             foreach (TradePriceMinute minute in _minutes.Close(second))
             {
                 _unsaved[(minute.InstrumentId, minute.Time)] = minute;
+                _unsavedSince.TryAdd((minute.InstrumentId, minute.Time), second);
             }
 
-            _uncovered.AddRange(_coverage.Close(closedBefore));
+            _uncovered.AddRange(_coverage.Close(closedBefore).Select(range => (range, second)));
             DropExpired(second, TimeSpan.FromMinutes(stream.KeepMinutes));
             unsaved = [.. _unsaved.Values];
         }
@@ -363,6 +375,7 @@ internal sealed class TradePriceStreamBackgroundService(
             lock (_lock)
             {
                 _unsaved.Clear();
+                _unsavedSince.Clear();
             }
 
             return true;
@@ -441,7 +454,7 @@ internal sealed class TradePriceStreamBackgroundService(
     // again at the next minute, a range at most KeepMinutes after its end; then it is dropped and logged: the archive covers its day.
     private async Task CoverAsync(DateTimeOffset second, TimeSpan keep, CancellationToken stoppingToken)
     {
-        int stale = _uncovered.RemoveAll(range => range.To + keep < second);
+        int stale = _uncovered.RemoveAll(range => range.ClosedAt + keep < second);
 
         if (stale > 0)
         {
@@ -453,7 +466,7 @@ internal sealed class TradePriceStreamBackgroundService(
             return;
         }
 
-        IReadOnlyList<CoveredMinutes> covered = CoveredMinutes.Merge(_uncovered);
+        IReadOnlyList<CoveredMinutes> covered = CoveredMinutes.Merge(_uncovered.Select(range => range.Range));
 
         try
         {
@@ -480,11 +493,11 @@ internal sealed class TradePriceStreamBackgroundService(
         }
     }
 
-    // The hours and days that ended, in order, each in a scope of its own, once their minutes are stored. A build that fails is logged
-    // and tried again at the next minute, and the ones after it wait.
+    // The hours and days that ended, in order, each in a scope of its own, once their minutes are stored; at most MaxBuildsPerStep a
+    // minute step, the rest at the next ones. A build that fails is logged and tried again at the next minute, and the ones after it wait.
     private async Task BuildAsync(CancellationToken stoppingToken)
     {
-        while (_unbuilt.Count > 0)
+        for (var built = 0; _unbuilt.Count > 0 && built < MaxBuildsPerStep; built++)
         {
             BuildTradePricePeriodCommand build = _unbuilt[0];
 
@@ -506,7 +519,7 @@ internal sealed class TradePriceStreamBackgroundService(
     // Under the lock.
     private void DropExpired(DateTimeOffset second, TimeSpan keep)
     {
-        (Guid InstrumentId, DateTimeOffset Minute)[] expired = [.. _unsaved.Keys.Where(key => key.Minute + Minute + keep < second)];
+        (Guid InstrumentId, DateTimeOffset Minute)[] expired = [.. _unsaved.Keys.Where(key => _unsavedSince[key] + keep < second)];
 
         if (expired.Length == 0)
         {
@@ -516,11 +529,12 @@ internal sealed class TradePriceStreamBackgroundService(
         foreach ((Guid InstrumentId, DateTimeOffset Minute) key in expired)
         {
             _unsaved.Remove(key);
+            _unsavedSince.Remove(key);
         }
 
         // Their minutes are not stored, so no range of their instruments up to them is collected whole.
         DateTimeOffset end = expired.Max(key => key.Minute) + Minute;
-        _uncovered.RemoveAll(range => range.From < end);
+        _uncovered.RemoveAll(range => range.Range.From < end);
 
         logger.LogError(
             "{Minutes} minutes by price from {First:O} could not be saved for {Keep}; they are dropped, and their days are left to the archive.",
