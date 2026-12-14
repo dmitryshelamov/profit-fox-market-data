@@ -12,14 +12,24 @@
 ### Requirement: Свечи footprint
 
 Система SHALL отдавать по `GET api/instruments/{id}/trades/footprint?interval&step&before&limit` свечи таймфрейма,
-открытые раньше `before`, от новой к старой, не больше `limit` (по умолчанию `100`, до `300`): `{ time, covered,
-buyVolume, sellVolume, buyCount, sellCount, rows }`. Строка — `{ price, buyVolume, sellVolume, buyCount, sellCount }`,
+открытые раньше `before`, от новой к старой, не больше `limit` (по умолчанию `100`, до `300`), в ответе `{ candles }`:
+свеча — `{ time, covered, buyVolume, sellVolume, buyCount, sellCount, rows }`. Строка — `{ price, buyVolume, sellVolume, buyCount, sellCount }`,
 `price` — `floor(цена / step) × step`, по возрастанию цены. Свеча без сделок в ответ не входит.
 
 #### Scenario: Свеча 15m с шагом 0.05
 
 - **WHEN** в свече `14:00` `15m` у `SOLUSDT` сделки по `58.10`, `58.12` и `58.16`, а `step` — `0.05`
 - **THEN** у свечи две строки: `58.10` (сделки `58.10` и `58.12`) и `58.15`
+
+### Requirement: Глубина страницы footprint
+
+`limit` SHALL считать свечи таймфрейма назад от `before` или от идущей свечи, со сделками и без; свечи без сделок в
+ответ не входят, поэтому он бывает короче `limit`.
+
+#### Scenario: Пустая свеча в странице
+
+- **WHEN** footprint `5m` читают с `before` `14:20` и `limit` `3`, а сделки есть в свечах `14:05` и `14:15`
+- **THEN** приходят свечи `14:15` и `14:05`, свеча `14:00` — нет
 
 ### Requirement: Свечи footprint без строк
 
@@ -48,7 +58,7 @@ buyVolume, sellVolume, buyCount, sellCount, rows }`. Строка — `{ price, 
 
 ### Requirement: Допустимый шаг footprint
 
-Шаг `step`, если передан, SHALL быть больше нуля. Если хоть одна свеча ответа дала бы больше `2000` строк, ответ MUST быть `400` с
+Шаг `step`, если передан, SHALL быть не меньше `0.0000000001`; меньший — `400`. Если хоть одна свеча ответа дала бы больше `2000` строк, ответ MUST быть `400` с
 сообщением, что шаг мал для таймфрейма. `interval` вне списка `5m`, `15m`, `1h`, `4h`, `1d` — `400`.
 
 #### Scenario: Шаг меньше шага цены
@@ -59,7 +69,7 @@ buyVolume, sellVolume, buyCount, sellCount, rows }`. Строка — `{ price, 
 ### Requirement: Профиль объёма
 
 Система SHALL отдавать по `GET api/instruments/{id}/trades/profile?from={time}&to={time}&step={step}` строки объёма
-по ценам за отрезок `[from, to)`: `{ coveredShare, rows }`, строки — как у footprint, по возрастанию цены. `coveredShare`
+по ценам за отрезок `[from, to)`: `{ coveredShare, rows }`, строки — как у footprint, по возрастанию цены, шаг — не меньше `0.0000000001`. `coveredShare`
 — доля собранных минут отрезка от `0` до `1`. Отрезок MUST быть не длиннее 90 дней; ответ с больше чем `2000` строками
 — `400`. Профиль совпадает с суммой строк footprint тех же свечей при том же шаге.
 
@@ -128,8 +138,8 @@ buyVolume, sellVolume, buyCount, sellCount, rows }`. Строка — `{ price, 
 ### Requirement: Крупные заявки по свечам
 
 Система SHALL отдавать по `GET api/instruments/{id}/trades/large/candles?interval={interval}&minTurnover={usd}&before={time}&limit={n}`
-суммы крупных заявок с оборотом не меньше `minTurnover` по свечам таймфрейма: `{ time, buyTurnover, sellTurnover,
-buyCount, sellCount }`, от новой к старой, не больше `limit` (по умолчанию `300`, не больше `1000`). Свеча без
+суммы крупных заявок с оборотом не меньше `minTurnover` по свечам таймфрейма, в ответе `{ candles }`: свеча — `{ time,
+buyTurnover, sellTurnover, buyCount, sellCount }`, от новой к старой, не больше `limit` (по умолчанию `300`, не больше `1000`). Свеча без
 заявок в ответ не входит.
 
 #### Scenario: Свеча 14:00
@@ -140,8 +150,8 @@ buyCount, sellCount }`, от новой к старой, не больше `limi
 ### Requirement: Крупные заявки за окна
 
 Система SHALL отдавать по `GET api/instruments/{id}/trades/large/sums?minTurnover={usd}` суммы крупных заявок за
-последние 60 секунд, 5 минут, 1 час и 24 часа до момента ответа: для каждого окна `{ seconds, buyTurnover,
-sellTurnover, buyCount, sellCount }`. Заявки, ещё не сохранённые, но учтённые, MUST входить.
+последние 60 секунд, 5 минут, 1 час и 24 часа до момента ответа, в ответе `{ windows }`: для каждого окна `{ seconds,
+buyTurnover, sellTurnover, buyCount, sellCount }`. Заявки, ещё не сохранённые, но учтённые, MUST входить.
 
 #### Scenario: Последняя минута
 
