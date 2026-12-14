@@ -12,7 +12,8 @@ using ProfitFox.MarketData.Tests.Shared.Generators.Domain.ValueObjects.Instrumen
 namespace ProfitFox.MarketData.Tests.Integration.Infrastructure.Persistence.Postgres.Dapper.Repositories.TradePrices;
 
 /// <summary>
-///     The jobs of the database that keep the minutes, hours, days, large orders and coverage of the trades by price for 90 days.
+///     The jobs of the database that keep the minutes, hours, days, large orders, coverage and days of the archive of the trades by price
+///     for 90 days.
 /// </summary>
 [TestFixture]
 public class TradePriceRetentionTests
@@ -39,6 +40,7 @@ public class TradePriceRetentionTests
     [TestCase("trade_price_days", "day")]
     [TestCase("large_trades", "time")]
     [TestCase("trade_price_coverage", "to_time")]
+    [TestCase("trade_price_archive_days", "day")]
     public async Task A_row_91_days_old_is_dropped_by_the_jobs_of_the_table_and_one_80_days_old_stays(string table, string time)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
@@ -49,6 +51,7 @@ public class TradePriceRetentionTests
         {
             "large_trades" => "INSERT INTO large_trades VALUES (@Id, @Time, 'Buy', 1, 1, 1, 1)",
             "trade_price_coverage" => "INSERT INTO trade_price_coverage VALUES (@Id, @Time - INTERVAL '1 minute', @Time)",
+            "trade_price_archive_days" => "INSERT INTO trade_price_archive_days VALUES (@Id, @Time::date, 'Rebuilt', @Time)",
             _ => $"INSERT INTO {table} VALUES (@Id, @Time, 1, 1, 0, 1, 0)"
         };
         await connection.ExecuteAsync(insert, new { Sol.Id, Time = old.UtcDateTime });

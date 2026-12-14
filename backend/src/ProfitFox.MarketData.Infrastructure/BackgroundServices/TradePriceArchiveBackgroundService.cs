@@ -1,14 +1,100 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+using ProfitFox.MarketData.Application.Commands.TradePrices.RebuildTradePriceDay;
+using ProfitFox.MarketData.Application.Contracts.Instruments;
+using ProfitFox.MarketData.Application.Exceptions;
+using ProfitFox.MarketData.Domain.Entities.Instruments.Enums;
+using ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 
 namespace ProfitFox.MarketData.Infrastructure.BackgroundServices;
 
 /// <summary>
-///     Rebuilds the days of trades by price from the archive.
+///     Rebuilds the days of the trades by price from the daily archives of trades of Bybit while <see cref="TradePriceArchiveSettings" />
+///     enable Bybit: every day that ended, because the stream may have broken in it and the archive is whole, back to
+///     <see cref="TradePriceArchiveSettings.HistoryDays" /> days ago. A round reads one file of every instrument the stream collects
+///     (<see cref="TradePriceStreamBackgroundService.IsCollected" />), its newest day not rebuilt yet first,
+///     <see cref="TradePriceArchiveSettings.Parallelism" /> files at a time, so fresh days come before old history and every instrument
+///     moves on at the same pace; the large orders are those of <see cref="TradePriceStreamSettings.LargeTradeMinTurnover" />. Every file
+///     is read through <see cref="BybitArchiveBandwidth" />, held to <see cref="TradePriceArchiveSettings.MegabitsPerSecond" />. Rounds
+///     follow one another while days are left; then the service waits <see cref="TradePriceArchiveSettings.IdleSeconds" />, by which a
+///     new day may be published. The settings are read again before every round. An archive that is unavailable stops the round until
+///     the idle wait is over.
 /// </summary>
-internal sealed class TradePriceArchiveBackgroundService : BackgroundService
+internal sealed class TradePriceArchiveBackgroundService(
+    IServiceScopeFactory scopes,
+    BybitArchiveBandwidth bandwidth,
+    IOptionsMonitor<TradePriceArchiveSettings> settings,
+    IOptionsMonitor<TradePriceStreamSettings> stream,
+    TimeProvider time,
+    ILogger<TradePriceArchiveBackgroundService> logger) : BackgroundService
 {
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        return Task.CompletedTask;
+        // Valid here: the app checks the settings when it starts.
+        TradePriceArchiveSettings archive = settings.CurrentValue;
+        TradePriceStreamSettings collection = stream.CurrentValue;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            bandwidth.MegabitsPerSecond = archive.MegabitsPerSecond;
+            bool hasMoreDays = archive.Bybit.Enabled && await RebuildRoundAsync(archive, collection.LargeTradeMinTurnover, stoppingToken);
+
+            if (!hasMoreDays)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(archive.IdleSeconds), time, stoppingToken);
+            }
+
+            archive = settings.CurrentOrLastValid(archive, logger);
+            collection = stream.CurrentOrLastValid(collection, logger);
+        }
+    }
+
+    // A round: one command for every collected instrument; whether any of them read a file, so more may be left.
+    private async Task<bool> RebuildRoundAsync(TradePriceArchiveSettings archive, decimal largeTradeMinTurnover, CancellationToken stoppingToken)
+    {
+        IReadOnlyCollection<InstrumentInternal> instruments = await scopes.InstrumentsOrNoneAsync(Exchange.Bybit, logger, stoppingToken);
+        DateTimeOffset now = time.GetUtcNow();
+        DateOnly from = DateOnly.FromDateTime(now.UtcDateTime).AddDays(-archive.HistoryDays);
+        var hasMoreDays = 0;
+        var unavailable = 0;
+
+        await Parallel.ForEachAsync(
+            instruments.Where(instrument =>
+                instrument.DelistedAt is null && TradePriceStreamBackgroundService.IsCollected((BybitListedInstrumentInternal)instrument.Listing)),
+            new ParallelOptions { MaxDegreeOfParallelism = archive.Parallelism, CancellationToken = stoppingToken },
+            async (instrument, token) =>
+            {
+                if (Volatile.Read(ref unavailable) != 0)
+                {
+                    return;
+                }
+
+                try
+                {
+                    RebuildTradePriceDayResult result =
+                        await scopes.SendAsync(new RebuildTradePriceDayCommand(instrument.Id, from, now, largeTradeMinTurnover), token);
+
+                    if (result != RebuildTradePriceDayResult.NothingLeft)
+                    {
+                        Interlocked.Exchange(ref hasMoreDays, value: 1);
+                    }
+                }
+                catch (TransientExchangeException exception) when (!token.IsCancellationRequested)
+                {
+                    if (Interlocked.Exchange(ref unavailable, value: 1) == 0)
+                    {
+                        logger.LogError(exception, "The archive of trades of Bybit is unavailable; the days by price go on after the idle wait.");
+                    }
+                }
+                catch (Exception exception) when (!token.IsCancellationRequested)
+                {
+                    logger.LogError(exception, "Rebuilding a day by price of instrument {InstrumentId} from the archive failed.", instrument.Id);
+                }
+            });
+
+        return hasMoreDays != 0 && unavailable == 0;
     }
 }

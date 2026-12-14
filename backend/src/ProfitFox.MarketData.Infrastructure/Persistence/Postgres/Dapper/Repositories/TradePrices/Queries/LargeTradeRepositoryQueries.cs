@@ -1,3 +1,5 @@
+using System.Data;
+
 using Dapper;
 
 using ProfitFox.MarketData.Domain.ValueObjects.TradePrices;
@@ -26,7 +28,7 @@ internal static class LargeTradeRepositoryQueries
                                        fills = EXCLUDED.fills
                                    """;
 
-    public static CommandDefinition Save(IReadOnlyCollection<LargeTrade> trades, CancellationToken cancellationToken)
+    public static CommandDefinition Save(IReadOnlyCollection<LargeTrade> trades, IDbTransaction? transaction, CancellationToken cancellationToken)
     {
         var columns = new DynamicParameters();
         columns.Add("InstrumentIds", trades.Select(trade => trade.InstrumentId).ToArray());
@@ -37,6 +39,6 @@ internal static class LargeTradeRepositoryQueries
         columns.Add("Turnovers", trades.Select(trade => trade.Turnover).ToArray());
         columns.Add("Fills", trades.Select(trade => trade.Fills).ToArray());
 
-        return new CommandDefinition(SaveSql, columns, cancellationToken: cancellationToken);
+        return new CommandDefinition(SaveSql, columns, transaction, cancellationToken: cancellationToken);
     }
 }

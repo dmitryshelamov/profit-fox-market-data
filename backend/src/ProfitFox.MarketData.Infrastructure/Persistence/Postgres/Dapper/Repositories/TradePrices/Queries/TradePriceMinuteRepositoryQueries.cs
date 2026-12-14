@@ -1,3 +1,5 @@
+using System.Data;
+
 using Dapper;
 
 using ProfitFox.MarketData.Domain.ValueObjects.TradePrices;
@@ -25,7 +27,7 @@ internal static class TradePriceMinuteRepositoryQueries
                                        sell_count = EXCLUDED.sell_count
                                    """;
 
-    public static CommandDefinition Save(IReadOnlyCollection<TradePriceMinute> minutes, CancellationToken cancellationToken)
+    public static CommandDefinition Save(IReadOnlyCollection<TradePriceMinute> minutes, IDbTransaction? transaction, CancellationToken cancellationToken)
     {
         (TradePriceMinute Minute, TradePriceRow Row)[] rows = [.. minutes.SelectMany(minute => minute.Rows, (minute, row) => (minute, row))];
         var columns = new DynamicParameters();
@@ -37,6 +39,6 @@ internal static class TradePriceMinuteRepositoryQueries
         columns.Add("BuyCounts", rows.Select(row => row.Row.BuyCount).ToArray());
         columns.Add("SellCounts", rows.Select(row => row.Row.SellCount).ToArray());
 
-        return new CommandDefinition(SaveSql, columns, cancellationToken: cancellationToken);
+        return new CommandDefinition(SaveSql, columns, transaction, cancellationToken: cancellationToken);
     }
 }

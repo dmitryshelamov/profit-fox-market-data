@@ -62,8 +62,9 @@ public class RebuildTradePriceDayCommandHandlerTests
 
     private static readonly Instrument Sol = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("SOL"));
 
-    private static readonly Instrument Young = InstrumentGenerator.Generate(
-        BybitListedInstrumentGenerator.GenerateLinear("NEW", launchTime: new DateTimeOffset(year: 2026, month: 12, day: 1, hour: 8, minute: 0, second: 0, TimeSpan.Zero)));
+    private static readonly DateTimeOffset Launched = new DateTimeOffset(year: 2026, month: 12, day: 1, hour: 8, minute: 0, second: 0, TimeSpan.Zero);
+
+    private static readonly Instrument Young = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("NEW", launchTime: Launched));
 
     private Dictionary<(string Symbol, DateOnly Day), BybitArchiveTrade[]> _files = null!;
     private List<DateOnly> _asked = null!;
@@ -128,7 +129,8 @@ public class RebuildTradePriceDayCommandHandlerTests
         [
             .. rows.Select(row => string.Create(
                 CultureInfo.InvariantCulture,
-                $"{row.Time.ToString(format, CultureInfo.InvariantCulture)} {row.Price:0.####} {row.BuyVolume:0.####} {row.SellVolume:0.####} {row.BuyCount} {row.SellCount}"))
+                $"{row.Time.ToString(format, CultureInfo.InvariantCulture)} {row.Price:0.####} "
+                + $"{row.BuyVolume:0.####} {row.SellVolume:0.####} {row.BuyCount} {row.SellCount}"))
         ];
     }
 
@@ -194,7 +196,8 @@ public class RebuildTradePriceDayCommandHandlerTests
                         new CoveredMinutes(Sol.Id, Midnight.AddHours(10).AddMinutes(20), Midnight.AddDays(1))
                     ]),
                 CancellationToken.None);
-        await _scope.ServiceProvider.GetRequiredService<ISender>().Send(new BuildTradePricePeriodCommand(TradePricePeriod.Hour, Midnight.AddHours(12)), CancellationToken.None);
+        await _scope.ServiceProvider.GetRequiredService<ISender>()
+            .Send(new BuildTradePricePeriodCommand(TradePricePeriod.Hour, Midnight.AddHours(12)), CancellationToken.None);
         _files[("SOLUSDT", Yesterday)] =
         [
             Bought(Midnight.AddHours(9).AddMinutes(59).AddSeconds(30), price: 58.10m, size: 1m),
@@ -228,7 +231,12 @@ public class RebuildTradePriceDayCommandHandlerTests
                     }));
             Assert.That(
                 hours,
-                Is.EqualTo(new[] { "13.12 09:00 58.1 1 0 1 0", "13.12 10:00 58 0 3 0 1", "13.12 10:00 58.05 0.5 0 1 0", "13.12 10:00 58.2 2 0 1 0", "13.12 12:00 59 0 4 0 1" }));
+                Is.EqualTo(
+                    new[]
+                    {
+                        "13.12 09:00 58.1 1 0 1 0", "13.12 10:00 58 0 3 0 1", "13.12 10:00 58.05 0.5 0 1 0", "13.12 10:00 58.2 2 0 1 0",
+                        "13.12 12:00 59 0 4 0 1"
+                    }));
             Assert.That(
                 days,
                 Is.EqualTo(new[] { "13.12 58 0 3 0 1", "13.12 58.05 0.5 0 1 0", "13.12 58.1 1 0 1 0", "13.12 58.2 2 0 1 0", "13.12 59 0 4 0 1" }));
@@ -278,7 +286,11 @@ public class RebuildTradePriceDayCommandHandlerTests
             Assert.That(
                 results,
                 Is.EqualTo(
-                    new[] { RebuildTradePriceDayResult.Rebuilt, RebuildTradePriceDayResult.Rebuilt, RebuildTradePriceDayResult.Rebuilt, RebuildTradePriceDayResult.NothingLeft }));
+                    new[]
+                    {
+                        RebuildTradePriceDayResult.Rebuilt, RebuildTradePriceDayResult.Rebuilt, RebuildTradePriceDayResult.Rebuilt,
+                        RebuildTradePriceDayResult.NothingLeft
+                    }));
             Assert.That(_asked, Is.EqualTo(new[] { Yesterday, Yesterday.AddDays(-1), Yesterday.AddDays(-2) }));
         });
     }

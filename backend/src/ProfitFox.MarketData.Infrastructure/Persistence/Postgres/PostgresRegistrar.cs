@@ -48,6 +48,7 @@ internal static class PostgresRegistrar
         services.AddScoped<ITradePricePeriodRepository, TradePricePeriodRepository>();
         services.AddScoped<ILargeTradeRepository, LargeTradeRepository>();
         services.AddScoped<ITradePriceCoverageRepository, TradePriceCoverageRepository>();
+        services.AddScoped<ITradePriceArchiveRepository, TradePriceArchiveRepository>();
         services.AddScoped<ITInvestTradingDayRepository, TInvestTradingDayRepository>();
 
         // A database that does not answer in time is as unhealthy as one that fails.

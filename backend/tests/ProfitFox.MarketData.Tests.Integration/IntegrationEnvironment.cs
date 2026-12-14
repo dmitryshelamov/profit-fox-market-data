@@ -90,7 +90,7 @@ public class IntegrationEnvironment
             "TRUNCATE instruments, bybit_listings, tinvest_shares, candles, candle_series, open_interest, funding_rates, funding_payments, " +
             "funding_payment_series, open_interest_series, liquidations, long_short_ratio, long_short_ratio_series, tinvest_trading_days, " +
             "order_book_minutes, order_book_walls, order_book_open_walls, order_book_map_5m, order_book_map_mid, order_book_map_1d, trade_price_minutes, " +
-            "trade_price_hours, trade_price_days, large_trades, trade_price_coverage",
+            "trade_price_hours, trade_price_days, large_trades, trade_price_coverage, trade_price_archive_days",
             connection);
         await command.ExecuteNonQueryAsync();
     }

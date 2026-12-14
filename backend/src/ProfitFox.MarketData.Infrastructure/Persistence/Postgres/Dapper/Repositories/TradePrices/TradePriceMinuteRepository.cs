@@ -16,6 +16,6 @@ internal sealed class TradePriceMinuteRepository(NpgsqlConnection connection) : 
 {
     public async Task SaveAsync(IReadOnlyCollection<TradePriceMinute> minutes, CancellationToken cancellationToken)
     {
-        await connection.ExecuteAsync(TradePriceMinuteRepositoryQueries.Save(minutes, cancellationToken));
+        await connection.ExecuteAsync(TradePriceMinuteRepositoryQueries.Save(minutes, transaction: null, cancellationToken));
     }
 }

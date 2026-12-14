@@ -88,6 +88,10 @@ internal sealed class MarketDataTestApplication(string tinvestToken = "test-toke
             // The loading of the long/short ratio would ask Bybit for every contract of the catalog once the app starts.
             services.Remove(services.Single(service => service.ImplementationType == typeof(LongShortRatioSyncBackgroundService)));
 
+            // The collection of trades by price would save what a test pushes to the trades, and its archive would read the real one.
+            services.Remove(services.Single(service => service.ImplementationType == typeof(TradePriceStreamBackgroundService)));
+            services.Remove(services.Single(service => service.ImplementationType == typeof(TradePriceArchiveBackgroundService)));
+
             // The read of the trading schedule would take the answers a test prepared for T-Invest.
             services.Remove(services.Single(service => service.ImplementationType == typeof(TradingScheduleSyncBackgroundService)));
         });

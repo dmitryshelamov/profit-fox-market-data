@@ -1,20 +1,79 @@
 namespace ProfitFox.MarketData.Infrastructure.Exchanges.Bybit;
 
 /// <summary>
-///     The speed the archive of trades of Bybit is read at.
+///     Holds the reading of the archive of trades of Bybit to <see cref="MegabitsPerSecond" /> on average over the last ten seconds,
+///     whatever number of files is read at a time: a read waits while the bytes of the last ten seconds reach the limit, until enough of
+///     them are older than that. The collection of trades by price sets the limit from its settings before every round. Safe from any
+///     thread.
 /// </summary>
 internal sealed class BybitArchiveBandwidth(TimeProvider time)
 {
+    private static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
+
+    private readonly Lock _lock = new Lock();
+
+    // The reads of the last ten seconds, the oldest first, and their bytes.
+    private readonly Queue<(DateTimeOffset Time, long Bytes)> _reads = new Queue<(DateTimeOffset Time, long Bytes)>();
+
+    private long _bytes;
+
     public int MegabitsPerSecond { get; set; } = 20;
 
-    public ValueTask WaitAsync(CancellationToken cancellationToken)
+    /// <summary>
+    ///     Waits until a read keeps the mean speed of the last ten seconds under the limit; at once when it does.
+    /// </summary>
+    public async ValueTask WaitAsync(CancellationToken cancellationToken)
     {
-        _ = time.GetUtcNow();
-
-        return ValueTask.CompletedTask;
+        while (Wait() is { } wait && wait > TimeSpan.Zero)
+        {
+            await Task.Delay(wait, time, cancellationToken);
+        }
     }
 
+    /// <summary>
+    ///     A read of <paramref name="bytes" /> was made now.
+    /// </summary>
     public void Count(int bytes)
     {
+        lock (_lock)
+        {
+            _reads.Enqueue((time.GetUtcNow(), bytes));
+            _bytes += bytes;
+        }
+    }
+
+    // How long until the bytes of the last ten seconds are under what the limit lets through ten seconds; zero when they are now.
+    private TimeSpan Wait()
+    {
+        lock (_lock)
+        {
+            DateTimeOffset now = time.GetUtcNow();
+
+            while (_reads.TryPeek(out (DateTimeOffset Time, long Bytes) oldest) && oldest.Time + Window <= now)
+            {
+                _reads.Dequeue();
+                _bytes -= oldest.Bytes;
+            }
+
+            long allowed = MegabitsPerSecond * 1_000_000L / 8 * (long)Window.TotalSeconds;
+            long left = _bytes;
+
+            foreach ((DateTimeOffset read, long bytes) in _reads)
+            {
+                if (left < allowed)
+                {
+                    break;
+                }
+
+                left -= bytes;
+
+                if (left < allowed)
+                {
+                    return read + Window - now;
+                }
+            }
+
+            return TimeSpan.Zero;
+        }
     }
 }

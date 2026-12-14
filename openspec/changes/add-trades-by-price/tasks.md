@@ -113,9 +113,16 @@
     `TradePriceArchiveBackgroundServiceTests` — «Глубина больше срока хранения» и границы `MegabitsPerSecond`, `Parallelism`,
     круги и выключенный архив, живой предел скорости; миграция дней архива. Прежние тесты объёма покупок (`BybitTradeArchiveClientTests`,
     `LoadBuyVolumesCommandHandlerTests`, `BuyVolumeSyncBackgroundServiceTests`) зелёные без правок.
-- [ ] 6.2 Миграция `trade_price_archive_days`, `TradePriceArchiveSettings` (живые, через `IOptionsMonitor`),
+- [x] 6.2 Миграция `trade_price_archive_days`, `TradePriceArchiveSettings` (живые, через `IOptionsMonitor`),
   `TradePriceArchiveBackgroundService`: круги, замена дня одной транзакцией, ограничение скорости (решение 7).
   Проверка: тесты 6.1 зелёные.
+  - 2026-12-14: миграция `202612140006_create_trade_price_archive_days_table` (задача базы обрезает старше 90 дней),
+    `TradePriceArchiveSettings` (живые, проверка при старте), `RebuildTradePriceDayCommand` (день за командой, свежие первыми,
+    не раньше запуска контракта; нет файла — спросить снова, через 48 часов — отметка `NoArchive`), `TradePriceArchiveRepository`
+    (удаление дня, минуты, крупные заявки, часы, сутки, покрытие дня и отметка одной транзакцией), `BybitArchiveBandwidth` и
+    `HeldArchiveStream` (общий предел по байтам последних 10 секунд), `ReadTradesAsync` клиента (одно чтение без повтора, цена из
+    файла), `TradePriceArchiveBackgroundService` (круги по `Parallelism`, предел из настроек перед каждым кругом). Тесты 6.1
+    зелёные (29 из 29); весь `dotnet test`: 390 из 390 и 953 из 953; формат чистый.
 - [ ] 6.3 Тест записи дня `BTCUSDT`-размера (500 тысяч строк) в сжатый чанк на тестовой базе. Проверка: время записано
   в `design.md`, риск «Дозагрузка пишет в сжатые чанки»; если дольше минуты — остановиться и записать в «Открыто после
   применения».

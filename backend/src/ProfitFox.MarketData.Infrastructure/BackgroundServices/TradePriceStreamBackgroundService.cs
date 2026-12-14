@@ -233,7 +233,10 @@ internal sealed class TradePriceStreamBackgroundService(
         }
     }
 
-    private static bool IsCollected(BybitListedInstrumentInternal listing)
+    /// <summary>
+    ///     Whether the trades of the listing are collected by price: a perpetual contract or a spot pair quoted in USDT.
+    /// </summary>
+    internal static bool IsCollected(BybitListedInstrumentInternal listing)
     {
         return listing is { Category: BybitCategory.Spot, QuoteAsset: Usdt }
             or { Category: BybitCategory.Linear, ContractType: BybitContractType.LinearPerpetual, QuoteAsset: Usdt };

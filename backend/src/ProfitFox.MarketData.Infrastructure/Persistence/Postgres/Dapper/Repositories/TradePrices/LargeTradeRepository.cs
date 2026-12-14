@@ -16,6 +16,6 @@ internal sealed class LargeTradeRepository(NpgsqlConnection connection) : ILarge
 {
     public async Task SaveAsync(IReadOnlyCollection<LargeTrade> trades, CancellationToken cancellationToken)
     {
-        await connection.ExecuteAsync(LargeTradeRepositoryQueries.Save(trades, cancellationToken));
+        await connection.ExecuteAsync(LargeTradeRepositoryQueries.Save(trades, transaction: null, cancellationToken));
     }
 }
