@@ -206,6 +206,16 @@ public class TradePriceArchiveBackgroundServiceTests
     }
 
     [Test]
+    public async Task Days_without_an_archive_in_a_row_do_not_stop_the_round()
+    {
+        Answer((_, sent) => sent < 3 ? RebuildTradePriceDayResult.NoArchive : RebuildTradePriceDayResult.NothingLeft, SolLinear, SolSpot, BtcLinear, BtcSpot);
+
+        await StartAsync();
+
+        Assert.That(_sent.GroupBy(sent => sent.InstrumentId).Select(sent => sent.Count()), Is.EqualTo(new[] { 4, 4, 4, 4 }));
+    }
+
+    [Test]
     public async Task An_archive_that_is_off_reads_nothing()
     {
         await StartAsync(bybit: false);

@@ -45,7 +45,7 @@ public class RebuildTradePriceDayCommandHandlerTests
             .Returns(Read);
         _services = IntegrationEnvironment.Services(services => services.AddSingleton(_archive));
         _scope = _services.CreateAsyncScope();
-        await _scope.ServiceProvider.GetRequiredService<IInstrumentRepository>().SaveAsync([Sol, Young], CancellationToken.None);
+        await _scope.ServiceProvider.GetRequiredService<IInstrumentRepository>().SaveAsync([Sol, Young, YoungSpot], CancellationToken.None);
     }
 
     [TearDown]
@@ -67,6 +67,9 @@ public class RebuildTradePriceDayCommandHandlerTests
     private static readonly DateTimeOffset Launched = new DateTimeOffset(year: 2026, month: 12, day: 1, hour: 8, minute: 0, second: 0, TimeSpan.Zero);
 
     private static readonly Instrument Young = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateLinear("NEW", launchTime: Launched));
+
+    // A pair of spot: Bybit tells no launch of one.
+    private static readonly Instrument YoungSpot = InstrumentGenerator.Generate(BybitListedInstrumentGenerator.GenerateSpot("FRESH"));
 
     private Dictionary<(string Symbol, DateOnly Day), BybitArchiveTrade[]> _files = null!;
     private Dictionary<DateOnly, Exception> _failures = null!;
@@ -199,6 +202,42 @@ public class RebuildTradePriceDayCommandHandlerTests
         {
             Assert.That(_asked, Is.EqualTo(Enumerable.Range(start: 0, count: 13).Select(back => Yesterday.AddDays(-back))));
             Assert.That(results.Count(result => result == RebuildTradePriceDayResult.Rebuilt), Is.EqualTo(13));
+        });
+    }
+
+    [Test]
+    public async Task A_pair_of_spot_has_each_day_before_it_traded_asked_once_and_marked_without_an_archive()
+    {
+        // The pair trades since 01.12; it is 14.12, and the history goes 90 days back, to 15.09.
+        var listed = new DateOnly(year: 2026, month: 12, day: 1);
+        DateOnly from = Yesterday.AddDays(-89);
+
+        for (DateOnly day = listed; day <= Yesterday; day = day.AddDays(1))
+        {
+            _files[("FRESHUSDT", day)] = [Bought(new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero).AddHours(9), price: 1m, size: 1m)];
+        }
+
+        var results = new List<RebuildTradePriceDayResult>();
+
+        while (results.Count < 200 && (results.Count == 0 || results[^1] != RebuildTradePriceDayResult.NothingLeft))
+        {
+            results.Add(await RebuildAsync(YoungSpot, from, RequestedAt));
+        }
+
+        int asked = _asked.Count;
+        RebuildTradePriceDayResult again = await RebuildAsync(YoungSpot, from, RequestedAt.AddHours(1));
+        string[] marked = await QueryAsync("SELECT state || ' ' || count(*) FROM trade_price_archive_days GROUP BY state ORDER BY state");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(from, Is.EqualTo(new DateOnly(year: 2026, month: 9, day: 15)));
+            Assert.That(results.Count(result => result == RebuildTradePriceDayResult.Rebuilt), Is.EqualTo(13));
+            Assert.That(results.Count(result => result == RebuildTradePriceDayResult.NoArchive), Is.EqualTo(77));
+            Assert.That(_asked.Take(asked).Distinct().Count(), Is.EqualTo(90));
+            Assert.That(_asked.Take(asked).Count(day => day < listed), Is.EqualTo(77));
+            Assert.That(marked, Is.EqualTo(new[] { "NoArchive 77", "Rebuilt 13" }));
+            Assert.That(again, Is.EqualTo(RebuildTradePriceDayResult.NothingLeft));
+            Assert.That(_asked, Has.Count.EqualTo(asked));
         });
     }
 
